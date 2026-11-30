@@ -1,0 +1,467 @@
+//! The API's routes and their OpenAPI description.
+
+use super::{console_origin, refusal, Shared};
+use crate::escpos::{self, Cut, PrintOptions};
+use crate::jobs::{JobRecord, JobState, PrintRequest};
+use crate::raster::Mode;
+use crate::settings::Settings;
+use crate::transport::{self, PrinterInfo, PrinterTarget};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use utoipa::{OpenApi, ToSchema};
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Health {
+    pub ok: bool,
+    pub version: String,
+    /// The chosen printer, or null until one is chosen.
+    pub printer: Option<PrinterTarget>,
+    /// Whether a print would go anywhere.
+    pub ready: bool,
+    /// A settings file that could not be read at start.
+    pub problem: Option<String>,
+}
+
+/// A print job: a PNG of the receipt, rendered by the caller at the paper's width.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PrintBody {
+    /// The PNG, as base64 or as a `data:image/png;base64,` URL.
+    pub image: String,
+    /// Overrides the printer's width in dots for this job (384 for 58 mm, 576 for 80 mm).
+    pub width_dots: Option<u32>,
+    pub mode: Option<Mode>,
+    pub threshold: Option<u8>,
+    pub cut: Option<Cut>,
+    /// Opens the cash drawer once, before the receipt.
+    pub drawer: Option<bool>,
+    /// 1 to 5.
+    pub copies: Option<u8>,
+    pub feed_lines: Option<u8>,
+    /// Repeating it within 10 minutes answers the first job instead of printing again.
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct TestBody {
+    pub width_dots: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JobsQuery {
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Printers {
+    pub printers: Vec<PrinterInfo>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Jobs {
+    pub jobs: Vec<JobRecord>,
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Thermal Printer", description = "Prints a caller's PNG on a thermal printer as ESC/POS raster."),
+    paths(health, printers, print, test_page, jobs, read_settings, write_settings),
+    components(schemas(Health, PrintBody, TestBody, Printers, Jobs, JobRecord, JobState, Settings, PrinterTarget, PrinterInfo, Mode, Cut))
+)]
+pub struct ApiDoc;
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/printers", get(printers))
+        .route("/api/v1/print", post(print))
+        .route("/api/v1/test", post(test_page))
+        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/settings", get(read_settings).put(write_settings))
+        .merge(utoipa_swagger_ui::SwaggerUi::new("/api/docs").url("/api/openapi.json", ApiDoc::openapi()))
+}
+
+/// Whether the bridge is up, and where a print would go.
+#[utoipa::path(get, path = "/api/v1/health", responses((status = 200, body = Health)))]
+pub async fn health(State(state): State<Shared>) -> Json<Health> {
+    let printer = state.settings.read().expect("settings lock").printer.clone();
+    Json(Health {
+        ok: true,
+        version: state.version.to_string(),
+        ready: printer.is_some(),
+        printer,
+        problem: state.problem.read().expect("problem lock").clone(),
+    })
+}
+
+/// The printers this machine offers.
+#[utoipa::path(get, path = "/api/v1/printers", responses((status = 200, body = Printers)))]
+pub async fn printers() -> Json<Printers> {
+    Json(Printers { printers: transport::discover().await })
+}
+
+/// Prints the PNG. 200 with the record when it was spooled, sent or sandboxed; 502 with the record
+/// when the printer refused it; 400, 409, 413 or 415 when nothing was attempted.
+#[utoipa::path(post, path = "/api/v1/print", request_body = PrintBody,
+    responses((status = 200, body = JobRecord), (status = 502, body = JobRecord), (status = 400), (status = 409), (status = 413), (status = 415)))]
+pub async fn print(State(state): State<Shared>, Json(body): Json<PrintBody>) -> Response {
+    let settings = state.settings.read().expect("settings lock").clone();
+    let Some(mut target) = settings.printer.clone() else { return no_printer() };
+
+    let copies = body.copies.unwrap_or(1);
+    if !(1..=5).contains(&copies) {
+        return refusal(StatusCode::BAD_REQUEST, "BAD_REQUEST", format!("copies must be 1 to 5, not {copies}"));
+    }
+    if let Some(width) = body.width_dots {
+        if !(8..=2048).contains(&width) {
+            return refusal(StatusCode::BAD_REQUEST, "BAD_REQUEST", format!("width_dots must be 8 to 2048, not {width}"));
+        }
+        target.width_dots = width;
+    }
+    let encoded = body.image.trim();
+    let encoded = encoded.split_once("base64,").map_or(encoded, |(_, data)| data);
+    let png = match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded) {
+        Ok(png) => png,
+        Err(e) => return refusal(StatusCode::BAD_REQUEST, "BAD_IMAGE", format!("the image is not base64: {e}")),
+    };
+
+    let request = PrintRequest {
+        png,
+        mode: body.mode.unwrap_or(settings.mode),
+        threshold: body.threshold.unwrap_or(settings.threshold),
+        options: PrintOptions {
+            cut: body.cut.unwrap_or(settings.cut),
+            drawer: body.drawer.unwrap_or(false),
+            copies,
+            feed_lines: body.feed_lines.unwrap_or(settings.feed_lines),
+        },
+        job_id: body.job_id.filter(|id| !id.trim().is_empty()),
+    };
+    match state.jobs.submit(&target, request).await {
+        Ok(record) => record_response(record),
+        Err(e) => refusal(StatusCode::BAD_REQUEST, "BAD_IMAGE", e.to_string()),
+    }
+}
+
+/// Prints the drawn test page at the printer's width.
+#[utoipa::path(post, path = "/api/v1/test", request_body = TestBody, responses((status = 200, body = JobRecord), (status = 409)))]
+pub async fn test_page(State(state): State<Shared>, body: Option<Json<TestBody>>) -> Response {
+    let Some(mut target) = state.settings.read().expect("settings lock").printer.clone() else { return no_printer() };
+    if let Some(width) = body.and_then(|Json(b)| b.width_dots) {
+        target.width_dots = width;
+    }
+    match escpos::test_page(target.width_dots) {
+        Ok(page) => record_response(state.jobs.submit_bitmap(&target, page, PrintOptions::default(), None).await),
+        Err(e) => refusal(StatusCode::BAD_REQUEST, "BAD_REQUEST", e.to_string()),
+    }
+}
+
+/// The newest jobs first (50 unless `limit` says otherwise, at most 200).
+#[utoipa::path(get, path = "/api/v1/jobs", params(("limit" = Option<usize>, Query)), responses((status = 200, body = Jobs)))]
+pub async fn jobs(State(state): State<Shared>, Query(q): Query<JobsQuery>) -> Json<Jobs> {
+    Json(Jobs { jobs: state.jobs.recent(q.limit.unwrap_or(50).min(crate::jobs::LOG_SIZE)) })
+}
+
+/// The settings — the console's own origins only.
+#[utoipa::path(get, path = "/api/v1/settings", responses((status = 200, body = Settings), (status = 403)))]
+pub async fn read_settings(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !from_console(&headers) {
+        return console_only();
+    }
+    Json(state.settings.read().expect("settings lock").clone()).into_response()
+}
+
+/// Replaces the settings — the console's own origins only. A port change applies after a restart.
+#[utoipa::path(put, path = "/api/v1/settings", request_body = Settings, responses((status = 200, body = Settings), (status = 400), (status = 403)))]
+pub async fn write_settings(State(state): State<Shared>, headers: HeaderMap, Json(next): Json<Settings>) -> Response {
+    if !from_console(&headers) {
+        return console_only();
+    }
+    // Saved first: settings that cannot be written are not put in force either.
+    if let Err(e) = state.store.save(&next) {
+        return refusal(StatusCode::BAD_REQUEST, "BAD_SETTINGS", e.to_string());
+    }
+    *state.settings.write().expect("settings lock") = next.clone();
+    *state.problem.write().expect("problem lock") = None;
+    Json(next).into_response()
+}
+
+fn from_console(headers: &HeaderMap) -> bool {
+    console_origin(headers.get(axum::http::header::ORIGIN).and_then(|o| o.to_str().ok()))
+}
+
+fn console_only() -> Response {
+    refusal(StatusCode::FORBIDDEN, "CONSOLE_ONLY", "the settings can be read and changed only from the Thermal Printer app")
+}
+
+fn no_printer() -> Response {
+    refusal(StatusCode::CONFLICT, "NO_PRINTER", "no printer is chosen yet — choose one in the Thermal Printer app")
+}
+
+/// 200 with the record, or 502 with it when the printer refused the job.
+fn record_response(record: JobRecord) -> Response {
+    let status = if record.state == JobState::Failed { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
+    (status, Json(record)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{router, AppState};
+    use super::*;
+    use crate::jobs::{default_opener, JobQueue};
+    use crate::raster::tests::png;
+    use crate::settings::SettingsStore;
+    use crate::transport::TransportKind;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use base64::Engine;
+    use image::{Rgba, RgbaImage};
+    use std::sync::{Arc, RwLock};
+    use tower::ServiceExt;
+
+    struct Harness {
+        state: Shared,
+        dir: tempfile::TempDir,
+    }
+
+    fn harness(with_printer: bool) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        if with_printer {
+            settings.printer = Some(PrinterTarget {
+                kind: TransportKind::Sandbox,
+                name: dir.path().join("out").display().to_string(),
+                width_dots: 64,
+            });
+        }
+        let state = Arc::new(AppState {
+            settings: RwLock::new(settings),
+            store: SettingsStore::new(dir.path().join("settings.json")),
+            jobs: Arc::new(JobQueue::new(default_opener(dir.path().join("sandbox")))),
+            problem: RwLock::new(None),
+            version: "0.0.0-test",
+        });
+        Harness { state, dir }
+    }
+
+    fn printed(h: &Harness) -> usize {
+        std::fs::read_dir(h.dir.path().join("out")).map(|d| d.count()).unwrap_or(0)
+    }
+
+    fn receipt_b64() -> String {
+        base64::engine::general_purpose::STANDARD.encode(png(&RgbaImage::from_pixel(64, 8, Rgba([0, 0, 0, 255]))))
+    }
+
+    async fn call(h: &Harness, req: Request<Body>) -> (StatusCode, serde_json::Value, HeaderMap) {
+        let res = router(h.state.clone()).oneshot(req).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null), headers)
+    }
+
+    fn post(path: &str, origin: Option<&str>, body: serde_json::Value) -> Request<Body> {
+        let mut b = Request::post(path).header("content-type", "application/json");
+        if let Some(o) = origin {
+            b = b.header("origin", o);
+        }
+        b.body(Body::from(body.to_string())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_answers_ok_and_the_configured_printer() {
+        let h = harness(true);
+        let (status, body, _) = call(&h, Request::get("/api/v1/health").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((body["ok"].as_bool(), body["ready"].as_bool()), (Some(true), Some(true)));
+        assert_eq!(body["printer"]["width_dots"], 64);
+    }
+
+    #[tokio::test]
+    async fn health_without_a_printer_is_not_ready() {
+        let (_, body, _) = call(&harness(false), Request::get("/api/v1/health").body(Body::empty()).unwrap()).await;
+        assert_eq!(body["ready"], false);
+    }
+
+    #[tokio::test]
+    async fn print_accepts_a_data_url_from_an_allowed_origin() {
+        let h = harness(true);
+        let image = format!("data:image/png;base64,{}", receipt_b64());
+        let (status, body, headers) =
+            call(&h, post("/api/v1/print", Some("https://landau.ir"), serde_json::json!({ "image": image }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "SANDBOXED");
+        assert_eq!(headers.get("access-control-allow-origin").unwrap(), "https://landau.ir");
+        assert_eq!(printed(&h), 2); // the .bin and its preview
+    }
+
+    #[tokio::test]
+    async fn print_accepts_plain_base64_from_a_local_program() {
+        let h = harness(true);
+        let (status, body, _) = call(&h, post("/api/v1/print", None, serde_json::json!({ "image": receipt_b64() }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_job_id_prints_once() {
+        let h = harness(true);
+        let body = serde_json::json!({ "image": receipt_b64(), "job_id": "C-140509-7F3K" });
+        let (_, first, _) = call(&h, post("/api/v1/print", None, body.clone())).await;
+        let (_, second, _) = call(&h, post("/api/v1/print", None, body)).await;
+        assert_eq!(first["id"], second["id"]);
+        assert_eq!(printed(&h), 2);
+    }
+
+    #[tokio::test]
+    async fn print_without_a_printer_is_409() {
+        let (status, body, _) = call(&harness(false), post("/api/v1/print", None, serde_json::json!({ "image": receipt_b64() }))).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::CONFLICT, Some("NO_PRINTER")));
+    }
+
+    #[tokio::test]
+    async fn print_refuses_an_unreadable_image_with_400() {
+        let h = harness(true);
+        let (status, body, _) = call(&h, post("/api/v1/print", None, serde_json::json!({ "image": "bm90IGEgcG5n" }))).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("BAD_IMAGE")));
+        assert_eq!(printed(&h), 0);
+    }
+
+    #[tokio::test]
+    async fn print_refuses_copies_outside_1_to_5() {
+        let h = harness(true);
+        for copies in [0, 6] {
+            let (status, body, _) =
+                call(&h, post("/api/v1/print", None, serde_json::json!({ "image": receipt_b64(), "copies": copies }))).await;
+            assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("BAD_REQUEST")));
+        }
+    }
+
+    #[tokio::test]
+    async fn print_refuses_a_body_over_5_mb_with_413() {
+        let h = harness(true);
+        let huge = "A".repeat(super::super::MAX_BODY + 1);
+        let (status, _, _) = call(&h, post("/api/v1/print", None, serde_json::json!({ "image": huge }))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn a_text_plain_print_from_a_page_is_refused_and_prints_nothing() {
+        let h = harness(true);
+        let req = Request::post("/api/v1/print")
+            .header("content-type", "text/plain")
+            .header("origin", "https://landau.ir")
+            .body(Body::from(serde_json::json!({ "image": receipt_b64() }).to_string()))
+            .unwrap();
+        let (status, _, _) = call(&h, req).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(printed(&h), 0);
+    }
+
+    #[tokio::test]
+    async fn another_origin_is_refused_403_and_prints_nothing() {
+        let h = harness(true);
+        let (status, body, headers) =
+            call(&h, post("/api/v1/print", Some("https://evil.example"), serde_json::json!({ "image": receipt_b64() }))).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("ORIGIN_NOT_ALLOWED")));
+        assert!(headers.get("access-control-allow-origin").is_none());
+        assert_eq!(printed(&h), 0);
+    }
+
+    #[tokio::test]
+    async fn a_preflight_from_an_allowed_origin_allows_the_private_network() {
+        let h = harness(true);
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/v1/print")
+            .header("origin", "https://landau.ir")
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type")
+            .header("access-control-request-private-network", "true")
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, headers) = call(&h, req).await;
+        assert!(status.is_success(), "{status}");
+        assert_eq!(headers.get("access-control-allow-origin").unwrap(), "https://landau.ir");
+        assert_eq!(headers.get("access-control-allow-private-network").unwrap(), "true");
+    }
+
+    #[tokio::test]
+    async fn settings_refuse_an_allowed_web_origin_and_answer_the_console() {
+        let h = harness(true);
+        let req = |origin: &str| Request::get("/api/v1/settings").header("origin", origin).body(Body::empty()).unwrap();
+        let (status, body, _) = call(&h, req("https://landau.ir")).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("CONSOLE_ONLY")));
+        let (status, body, _) = call(&h, req("tauri://localhost")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["port"], 14380);
+    }
+
+    #[tokio::test]
+    async fn settings_put_from_the_console_saves_validates_and_answers() {
+        let h = harness(false);
+        let mut next = Settings::default();
+        next.threshold = 150;
+        let put = |s: &Settings| {
+            Request::put("/api/v1/settings")
+                .header("content-type", "application/json")
+                .header("origin", "http://tauri.localhost")
+                .body(Body::from(serde_json::to_string(s).unwrap()))
+                .unwrap()
+        };
+        let (status, body, _) = call(&h, put(&next)).await;
+        assert_eq!((status, body["threshold"].as_u64()), (StatusCode::OK, Some(150)));
+        assert_eq!(h.state.store.load().0.threshold, 150);
+        next.port = 0;
+        let (status, _, _) = call(&h, put(&next)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(h.state.settings.read().unwrap().port, 14380);
+    }
+
+    #[tokio::test]
+    async fn jobs_lists_the_newest_first() {
+        let h = harness(true);
+        for id in ["a", "b"] {
+            call(&h, post("/api/v1/print", None, serde_json::json!({ "image": receipt_b64(), "job_id": id }))).await;
+        }
+        let (_, body, _) = call(&h, Request::get("/api/v1/jobs?limit=1").body(Body::empty()).unwrap()).await;
+        let jobs = body["jobs"].as_array().unwrap();
+        assert_eq!((jobs.len(), jobs[0]["job_id"].as_str()), (1, Some("b")));
+    }
+
+    #[tokio::test]
+    async fn the_test_page_prints_at_the_printer_width() {
+        let h = harness(true);
+        let (status, body, _) = call(&h, post("/api/v1/test", None, serde_json::json!({}))).await;
+        assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("SANDBOXED")));
+    }
+
+    #[tokio::test]
+    async fn a_rebound_host_is_refused_even_without_an_origin() {
+        // DNS rebinding: evil.example now resolves to 127.0.0.1, and a same-origin GET carries no Origin.
+        let h = harness(true);
+        let req = Request::get("/api/v1/settings").header("host", "evil.example:14380").body(Body::empty()).unwrap();
+        let (status, body, _) = call(&h, req).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("HOST_NOT_ALLOWED")));
+    }
+
+    #[tokio::test]
+    async fn the_loopback_host_at_the_configured_port_is_served() {
+        let h = harness(true);
+        for host in ["127.0.0.1:14380", "localhost:14380"] {
+            let req = Request::get("/api/v1/settings").header("host", host).body(Body::empty()).unwrap();
+            let (status, _, _) = call(&h, req).await;
+            assert_eq!(status, StatusCode::OK, "{host}");
+        }
+        let req = Request::get("/api/v1/health").header("host", "127.0.0.1:9999").body(Body::empty()).unwrap();
+        assert_eq!(call(&h, req).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_openapi_document_lists_the_print_route() {
+        let (status, body, _) = call(&harness(false), Request::get("/api/openapi.json").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["paths"]["/api/v1/print"].is_object());
+    }
+}

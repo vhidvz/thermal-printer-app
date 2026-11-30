@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+/* The console of a desk tool: graphite on paper, one crimson for the act that prints. */
+@theme {
+  --font-sans: "Vazirmatn Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-paper: #f7f6f2;
+  --color-ink: #22262b;
+  --color-graphite: #4a4f57;
+  --color-rule: #d9d6cd;
+  --color-crimson: #cc0e0e;
+  --color-ok: #1f7a4d;
+  --color-warn: #9a5b00;
+}
+
+html,
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum";
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-crimson);
+  outline-offset: 2px;
+}
+
+.btn {
+  @apply inline-flex items-center gap-2 rounded-md border border-rule bg-white px-4 py-2 text-sm font-medium hover:border-graphite disabled:opacity-50;
+}
+
+.btn-primary {
+  @apply border-crimson bg-crimson text-white hover:brightness-110;
+}
+
+.field {
+  @apply w-full rounded-md border border-rule bg-white px-3 py-2 text-sm;
+}
+
+.label {
+  @apply mb-1 block text-sm text-graphite;
+}
+
+.panel {
+  @apply rounded-lg border border-rule bg-white p-5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
