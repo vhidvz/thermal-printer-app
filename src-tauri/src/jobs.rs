@@ -69,11 +69,34 @@ struct Inner {
 /// The queue's state, shared with the task each job runs in.
 struct Shared {
     inner: Mutex<Inner>,
-    /// Held for the whole of a job — its image and its bytes — so jobs print in the order their turns
-    /// were taken and never interleave on the wire.
-    sending: Arc<tokio::sync::Mutex<()>>,
+    /// One turn per physical printer, held for the whole of a job — its image and its bytes — so a printer's jobs
+    /// print in the order their turns were taken and never interleave on its wire, while two printers print at once.
+    /// Keyed by the connection, not the name a caller uses: two names for one printer still share its turn.
+    turns: Mutex<HashMap<(TransportKind, String), Arc<tokio::sync::Mutex<()>>>>,
+    /// One claim per `job_id` while a job with it is waiting or printing, taken before any printer's turn — always in
+    /// that order, so two locks never deadlock. It keeps the idempotency global: a twin sent to another printer waits
+    /// on the claim, then finds the first job's record, instead of printing on its own printer at the same time.
+    claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     opener: Opener,
     window: Duration,
+}
+
+/// A held `job_id` claim; on drop it leaves the map clean when nobody else waits on it.
+struct Claim {
+    shared: Arc<Shared>,
+    job_id: String,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut claims = self.shared.claims.lock().expect("claims lock");
+        // The map and this guard hold two references; any more is a twin still waiting, which keeps the entry.
+        if claims.get(&self.job_id).is_some_and(|lock| Arc::strong_count(lock) <= 2) {
+            claims.remove(&self.job_id);
+        }
+        self.guard.take();
+    }
 }
 
 pub struct JobQueue {
@@ -89,7 +112,8 @@ impl JobQueue {
         JobQueue {
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner { log: VecDeque::with_capacity(LOG_SIZE), seen: HashMap::new() }),
-                sending: Arc::new(tokio::sync::Mutex::new(())),
+                turns: Mutex::new(HashMap::new()),
+                claims: Mutex::new(HashMap::new()),
                 opener,
                 window,
             }),
@@ -107,10 +131,11 @@ impl JobQueue {
         if let Some(record) = self.shared.repeat_of(req.job_id.as_deref()) {
             return Ok(record);
         }
-        let turn = self.shared.sending.clone().lock_owned().await;
+        let claim = Shared::claim(&self.shared, req.job_id.as_deref()).await;
+        let turn = self.shared.turn_of(target).lock_owned().await;
         let (shared, target) = (self.shared.clone(), target.clone());
         tokio::spawn(async move {
-            let _turn = turn;
+            let (_claim, _turn) = (claim, turn);
             // Checked again in turn: a twin submitted earlier has finished by now.
             if let Some(record) = shared.repeat_of(req.job_id.as_deref()) {
                 return Ok(record);
@@ -133,10 +158,11 @@ impl JobQueue {
         options: PrintOptions,
         job_id: Option<String>,
     ) -> JobRecord {
-        let turn = self.shared.sending.clone().lock_owned().await;
+        let claim = Shared::claim(&self.shared, job_id.as_deref()).await;
+        let turn = self.shared.turn_of(target).lock_owned().await;
         let (shared, target) = (self.shared.clone(), target.clone());
         tokio::spawn(async move {
-            let _turn = turn;
+            let (_claim, _turn) = (claim, turn);
             if let Some(record) = shared.repeat_of(job_id.as_deref()) {
                 return record;
             }
@@ -153,6 +179,20 @@ impl JobQueue {
 }
 
 impl Shared {
+    /// Waits for, then holds, the claim on `job_id`; nothing to claim for a job without one.
+    async fn claim(shared: &Arc<Shared>, job_id: Option<&str>) -> Option<Claim> {
+        let job_id = job_id?.to_string();
+        let lock = shared.claims.lock().expect("claims lock").entry(job_id.clone()).or_default().clone();
+        let guard = lock.lock_owned().await;
+        Some(Claim { shared: shared.clone(), job_id, guard: Some(guard) })
+    }
+
+    /// The turn of the physical printer `target` reaches, made on its first job.
+    fn turn_of(&self, target: &PrinterTarget) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.turns.lock().expect("turns lock");
+        turns.entry((target.kind, target.name.clone())).or_default().clone()
+    }
+
     /// Sends one job and records it. The caller holds the turn.
     async fn print(&self, target: &PrinterTarget, bitmap: Bitmap, options: PrintOptions, job_id: Option<String>) -> JobRecord {
         let bytes = escpos::job_bytes(&bitmap, &options);
@@ -327,6 +367,53 @@ mod tests {
         assert_eq!(fake.sends.lock().unwrap().len(), 1, "the retry printed a second receipt");
         assert_eq!(retry.job_id.as_deref(), Some("sale-1"));
         assert_eq!(q.recent(10).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_printers_print_at_the_same_time() {
+        let fake = Arc::new(Fake::default());
+        let printer = fake.clone();
+        let q = Arc::new(JobQueue::new(Arc::new(move |_| {
+            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(200))) as Box<dyn Transport>)
+        })));
+        let counter = target();
+        let kitchen = PrinterTarget { name: "XP-58".into(), ..target() };
+        let started = Instant::now();
+        let (a, b) = tokio::join!(q.submit(&counter, request(None)), q.submit(&kitchen, request(None)));
+        a.unwrap();
+        b.unwrap();
+        // Each holds its own printer for 200 ms; one after the other would take at least 400 ms.
+        assert!(started.elapsed() < Duration::from_millis(380), "{:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn one_job_id_sent_to_two_printers_at_once_prints_once() {
+        // A retry after the default printer changed: the same receipt, now resolved to another printer.
+        let fake = Arc::new(Fake::default());
+        let printer = fake.clone();
+        let q = JobQueue::new(Arc::new(move |_| {
+            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120))) as Box<dyn Transport>)
+        }));
+        let (counter, kitchen) = (target(), PrinterTarget { name: "XP-58".into(), ..target() });
+        let (a, b) =
+            tokio::join!(q.submit(&counter, request(Some("sale-2"))), q.submit(&kitchen, request(Some("sale-2"))));
+        assert_eq!(a.unwrap().id, b.unwrap().id);
+        assert_eq!(fake.sends.lock().unwrap().len(), 1, "the receipt printed on both printers");
+    }
+
+    #[tokio::test]
+    async fn one_printer_still_takes_its_jobs_one_at_a_time() {
+        let fake = Arc::new(Fake::default());
+        let printer = fake.clone();
+        let q = Arc::new(JobQueue::new(Arc::new(move |_| {
+            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120))) as Box<dyn Transport>)
+        })));
+        let t = target();
+        let started = Instant::now();
+        let (a, b) = tokio::join!(q.submit(&t, request(None)), q.submit(&t, request(None)));
+        a.unwrap();
+        b.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(240), "{:?}", started.elapsed());
     }
 
     #[tokio::test]

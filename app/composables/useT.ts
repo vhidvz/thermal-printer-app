@@ -58,6 +58,15 @@ const fa = {
   problem: 'مشکل',
   lastJobs: 'آخرین کارها',
   retry: 'دوباره',
+  inUse: 'چاپگرهای در حال استفاده',
+  add: 'افزودن',
+  remove: 'حذف',
+  printerId: 'نام برای فراخوانی (a-z، 0-9، -)',
+  printerLabel: 'برچسب',
+  isDefault: 'پیش‌فرض',
+  makeDefault: 'پیش‌فرض شود',
+  shared: 'تنظیمات مشترک چاپ',
+  twoAtOnce: 'هر چاپگر صف خودش را دارد و دو چاپگر هم‌زمان چاپ می‌کنند. صفحه‌ای که نام چاپگر را نگوید، روی پیش‌فرض چاپ می‌شود.',
 }
 
 type Key = keyof typeof fa
@@ -119,6 +128,15 @@ const en: Record<Key, string> = {
   problem: 'Problem',
   lastJobs: 'Latest jobs',
   retry: 'Retry',
+  inUse: 'Printers in use',
+  add: 'Add',
+  remove: 'Remove',
+  printerId: 'Name to ask for (a-z, 0-9, -)',
+  printerLabel: 'Label',
+  isDefault: 'Default',
+  makeDefault: 'Make default',
+  shared: 'Print settings for every printer',
+  twoAtOnce: 'Each printer has its own queue, and two printers print at once. A page that names no printer prints on the default.',
 }
 
 const lang = ref<'fa' | 'en'>('fa')

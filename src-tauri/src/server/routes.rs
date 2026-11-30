@@ -4,7 +4,7 @@ use super::{console_origin, refusal, Shared};
 use crate::escpos::{self, Cut, PrintOptions};
 use crate::jobs::{JobRecord, JobState, PrintRequest};
 use crate::raster::Mode;
-use crate::settings::Settings;
+use crate::settings::{NamedPrinter, ResolveError, Settings};
 use crate::transport::{self, PrinterInfo, PrinterTarget};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -18,8 +18,12 @@ use utoipa::{OpenApi, ToSchema};
 pub struct Health {
     pub ok: bool,
     pub version: String,
-    /// The chosen printer, or null until one is chosen.
+    /// The printer a print naming none goes to, or null until one is chosen.
     pub printer: Option<PrinterTarget>,
+    /// Every printer, by the name a print may ask for.
+    pub printers: Vec<NamedPrinter>,
+    /// The name of the printer a print naming none goes to.
+    pub default_printer: Option<String>,
     /// Whether a print would go anywhere.
     pub ready: bool,
     /// A settings file that could not be read at start.
@@ -31,6 +35,8 @@ pub struct Health {
 pub struct PrintBody {
     /// The PNG, as base64 or as a `data:image/png;base64,` URL.
     pub image: String,
+    /// The printer's name (its `id`); the default printer when absent.
+    pub printer: Option<String>,
     /// Overrides the printer's width in dots for this job (384 for 58 mm, 576 for 80 mm).
     pub width_dots: Option<u32>,
     pub mode: Option<Mode>,
@@ -48,6 +54,8 @@ pub struct PrintBody {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct TestBody {
     pub width_dots: Option<u32>,
+    /// The printer's name (its `id`); the default printer when absent.
+    pub printer: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,7 +77,7 @@ pub struct Jobs {
 #[openapi(
     info(title = "Thermal Printer", description = "Prints a caller's PNG on a thermal printer as ESC/POS raster."),
     paths(health, printers, print, test_page, jobs, read_settings, write_settings),
-    components(schemas(Health, PrintBody, TestBody, Printers, Jobs, JobRecord, JobState, Settings, PrinterTarget, PrinterInfo, Mode, Cut))
+    components(schemas(Health, PrintBody, TestBody, Printers, Jobs, JobRecord, JobState, Settings, NamedPrinter, PrinterTarget, PrinterInfo, Mode, Cut))
 )]
 pub struct ApiDoc;
 
@@ -87,12 +95,15 @@ pub fn routes() -> Router<Shared> {
 /// Whether the bridge is up, and where a print would go.
 #[utoipa::path(get, path = "/api/v1/health", responses((status = 200, body = Health)))]
 pub async fn health(State(state): State<Shared>) -> Json<Health> {
-    let printer = state.settings.read().expect("settings lock").printer.clone();
+    let settings = state.settings.read().expect("settings lock").clone();
+    let default = settings.resolve(None).ok();
     Json(Health {
         ok: true,
         version: state.version.to_string(),
-        ready: printer.is_some(),
-        printer,
+        ready: default.is_some(),
+        printer: default.as_ref().map(|p| p.target.clone()),
+        default_printer: default.map(|p| p.id),
+        printers: settings.printers,
         problem: state.problem.read().expect("problem lock").clone(),
     })
 }
@@ -109,7 +120,10 @@ pub async fn printers() -> Json<Printers> {
     responses((status = 200, body = JobRecord), (status = 502, body = JobRecord), (status = 400), (status = 409), (status = 413), (status = 415)))]
 pub async fn print(State(state): State<Shared>, Json(body): Json<PrintBody>) -> Response {
     let settings = state.settings.read().expect("settings lock").clone();
-    let Some(mut target) = settings.printer.clone() else { return no_printer() };
+    let mut target = match settings.resolve(body.printer.as_deref()) {
+        Ok(printer) => printer.target,
+        Err(e) => return unresolved(e),
+    };
 
     let copies = body.copies.unwrap_or(1);
     if !(1..=5).contains(&copies) {
@@ -149,8 +163,13 @@ pub async fn print(State(state): State<Shared>, Json(body): Json<PrintBody>) -> 
 /// Prints the drawn test page at the printer's width.
 #[utoipa::path(post, path = "/api/v1/test", request_body = TestBody, responses((status = 200, body = JobRecord), (status = 409)))]
 pub async fn test_page(State(state): State<Shared>, body: Option<Json<TestBody>>) -> Response {
-    let Some(mut target) = state.settings.read().expect("settings lock").printer.clone() else { return no_printer() };
-    if let Some(width) = body.and_then(|Json(b)| b.width_dots) {
+    let body = body.map(|Json(b)| b);
+    let resolved = state.settings.read().expect("settings lock").resolve(body.as_ref().and_then(|b| b.printer.as_deref()));
+    let mut target = match resolved {
+        Ok(printer) => printer.target,
+        Err(e) => return unresolved(e),
+    };
+    if let Some(width) = body.and_then(|b| b.width_dots) {
         target.width_dots = width;
     }
     match escpos::test_page(target.width_dots) {
@@ -197,8 +216,12 @@ fn console_only() -> Response {
     refusal(StatusCode::FORBIDDEN, "CONSOLE_ONLY", "the settings can be read and changed only from the Thermal Printer app")
 }
 
-fn no_printer() -> Response {
-    refusal(StatusCode::CONFLICT, "NO_PRINTER", "no printer is chosen yet — choose one in the Thermal Printer app")
+/// 409 when no printer is chosen at all, 404 when the one named does not exist.
+fn unresolved(error: ResolveError) -> Response {
+    match error {
+        ResolveError::NoPrinter => refusal(StatusCode::CONFLICT, "NO_PRINTER", error.to_string()),
+        ResolveError::Unknown(_) => refusal(StatusCode::NOT_FOUND, "NO_SUCH_PRINTER", error.to_string()),
+    }
 }
 
 /// 200 with the record, or 502 with it when the printer refused the job.
@@ -231,11 +254,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings::default();
         if with_printer {
-            settings.printer = Some(PrinterTarget {
-                kind: TransportKind::Sandbox,
-                name: dir.path().join("out").display().to_string(),
-                width_dots: 64,
-            });
+            // Two printers, as a shop with a counter and a kitchen printer has; `counter` is the default.
+            settings.printers = ["counter", "kitchen"]
+                .iter()
+                .map(|id| crate::settings::NamedPrinter {
+                    id: id.to_string(),
+                    label: String::new(),
+                    target: PrinterTarget {
+                        kind: TransportKind::Sandbox,
+                        name: dir.path().join(if *id == "counter" { "out" } else { "out-kitchen" }).display().to_string(),
+                        width_dots: 64,
+                    },
+                })
+                .collect();
         }
         let state = Arc::new(AppState {
             settings: RwLock::new(settings),
@@ -277,6 +308,41 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!((body["ok"].as_bool(), body["ready"].as_bool()), (Some(true), Some(true)));
         assert_eq!(body["printer"]["width_dots"], 64);
+    }
+
+    #[tokio::test]
+    async fn health_lists_every_printer_and_the_default() {
+        let (_, body, _) = call(&harness(true), Request::get("/api/v1/health").body(Body::empty()).unwrap()).await;
+        let ids: Vec<&str> = body["printers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["counter", "kitchen"]);
+        assert_eq!(body["default_printer"], "counter");
+    }
+
+    #[tokio::test]
+    async fn print_goes_to_the_named_printer() {
+        let h = harness(true);
+        let (status, body, _) =
+            call(&h, post("/api/v1/print", None, serde_json::json!({ "image": receipt_b64(), "printer": "kitchen" }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(printed(&h), 0);
+        assert_eq!(std::fs::read_dir(h.dir.path().join("out-kitchen")).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_printer_is_404_and_prints_nothing() {
+        let h = harness(true);
+        let (status, body, _) =
+            call(&h, post("/api/v1/print", None, serde_json::json!({ "image": receipt_b64(), "printer": "bar" }))).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::NOT_FOUND, Some("NO_SUCH_PRINTER")));
+        assert_eq!(printed(&h), 0);
+    }
+
+    #[tokio::test]
+    async fn the_test_page_prints_on_the_named_printer() {
+        let h = harness(true);
+        let (status, _, _) = call(&h, post("/api/v1/test", None, serde_json::json!({ "printer": "kitchen" }))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(std::fs::read_dir(h.dir.path().join("out-kitchen")).unwrap().count(), 2);
     }
 
     #[tokio::test]

@@ -15,5 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An origin list and a JSON-only print route, so only allowed sites can print. @vhidvz
 - A Persian-first console in the tray: printers, test page, Persian sample, jobs, settings, guide. @vhidvz
 - printd, the same API with no window, and CI and release workflows for Windows and Linux. @vhidvz
+- Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
+- The console lists every printer with its own test buttons and sets the default. @vhidvz
 
 [unreleased]: https://github.com/vhidvz/thermal-printer-app/commits/main
