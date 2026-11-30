@@ -1,0 +1,68 @@
+[package]
+name = "thermal-printer-app"
+version = "0.1.0"
+description = "Thermal Printer — a desktop bridge that prints a web page's receipt image on a thermal printer over a local REST API"
+authors = ["Vahid V. <vhid.vz@gmail.com>"]
+edition = "2021"
+license = "MIT"
+default-run = "thermal-printer-app"
+
+[lib]
+name = "thermal_printer_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors", "limit"] }
+utoipa = { version = "5", features = ["axum_extras", "chrono"] }
+utoipa-swagger-ui = { version = "9", features = ["axum"] }
+
+# The raster path: PNG in, 1-bit rows out. PNG only — the caller renders the receipt.
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+async-trait = "0.1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The Windows print spooler, the transport most shops use (a USB printer installed in Windows).
+# `windows-sys` mirrors the C API one to one, so the calls read as the Win32 documentation does.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Printing",
+  "Win32_Security",
+] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
+
+[[bin]]
+name = "thermal-printer-app"
+path = "src/main.rs"
+
+# Headless: the same core (settings, transports, HTTP API) without any window — for a
+# systemd user service or a terminal session.
+[[bin]]
+name = "printd"
+path = "src/bin/printd.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

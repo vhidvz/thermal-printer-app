@@ -1,0 +1,21 @@
+# Node / Nuxt
+node_modules/
+.nuxt/
+.output/
+# `nuxt generate` leaves dist as a symlink to .output/public, which `dist/` would not match.
+dist
+.data/
+.env
+.env.*
+!.env.example
+npm-debug.log*
+pnpm-debug.log*
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
