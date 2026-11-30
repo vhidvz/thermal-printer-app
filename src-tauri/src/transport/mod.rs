@@ -45,7 +45,7 @@ impl TransportError {
 }
 
 /// Which kind of connection a printer is reached through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum TransportKind {
     /// A printer installed in Windows (USB or otherwise), sent RAW through the spooler.

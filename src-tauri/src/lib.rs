@@ -69,18 +69,21 @@ fn show_console(app: &AppHandle) {
     }
 }
 
+/// The tray's test page goes to every printer, so a shop with two can see which is which.
 fn print_test_page(state: Shared) {
     tauri::async_runtime::spawn(async move {
-        let Some(target) = state.settings.read().expect("settings lock").printer.clone() else {
+        let printers = state.settings.read().expect("settings lock").printers.clone();
+        if printers.is_empty() {
             tracing::warn!("test page asked for with no printer chosen");
-            return;
-        };
-        match escpos::test_page(target.width_dots) {
-            Ok(page) => {
-                let record = state.jobs.submit_bitmap(&target, page, Default::default(), None).await;
-                tracing::info!(state = ?record.state, "test page");
+        }
+        for printer in printers {
+            match escpos::test_page(printer.target.width_dots) {
+                Ok(page) => {
+                    let record = state.jobs.submit_bitmap(&printer.target, page, Default::default(), None).await;
+                    tracing::info!(printer = %printer.id, state = ?record.state, "test page");
+                }
+                Err(e) => tracing::warn!(printer = %printer.id, "test page: {e}"),
             }
-            Err(e) => tracing::warn!("test page: {e}"),
         }
     });
 }

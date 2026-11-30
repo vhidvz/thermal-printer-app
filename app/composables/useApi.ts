@@ -17,10 +17,17 @@ export interface PrinterInfo {
   is_default: boolean
 }
 
+/** A printer under the name a print may ask for (`a-z`, `0-9`, `-`). */
+export interface NamedPrinter extends PrinterTarget {
+  id: string
+  label: string
+}
+
 export interface Settings {
   port: number
   allowed_origins: string[]
-  printer: PrinterTarget | null
+  printers: NamedPrinter[]
+  default_printer: string | null
   mode: Mode
   threshold: number
   cut: Cut
@@ -32,7 +39,10 @@ export interface Settings {
 export interface Health {
   ok: boolean
   version: string
+  /** The default printer's connection. */
   printer: PrinterTarget | null
+  printers: NamedPrinter[]
+  default_printer: string | null
   ready: boolean
   problem: string | null
 }
@@ -95,7 +105,8 @@ export function useApi() {
     jobs: (limit = 50) => request<{ jobs: JobRecord[] }>(`/api/v1/jobs?limit=${limit}`).then((r) => r.jobs),
     settings: () => request<Settings>('/api/v1/settings'),
     saveSettings: (s: Settings) => request<Settings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(s) }),
-    testPage: () => request<JobRecord>('/api/v1/test', { method: 'POST', body: '{}' }),
+    testPage: (printer?: string) =>
+      request<JobRecord>('/api/v1/test', { method: 'POST', body: JSON.stringify(printer ? { printer } : {}) }),
     print: (image: string, extra: Record<string, unknown> = {}) =>
       request<JobRecord>('/api/v1/print', { method: 'POST', body: JSON.stringify({ image, ...extra }) }),
     base: async () => (base ??= resolveBase()),

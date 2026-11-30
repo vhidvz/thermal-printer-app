@@ -28,9 +28,9 @@ It listens on `http://127.0.0.1:14380` (127.0.0.1 only; the port is a setting). 
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/health` | `{ ok, version, printer, ready, problem }` — whether a print would go anywhere |
+| `GET /api/v1/health` | `{ ok, version, printer, printers, default_printer, ready, problem }` — where a print would go |
 | `POST /api/v1/print` | prints a PNG; answers the job record |
-| `POST /api/v1/test` | prints the drawn test page |
+| `POST /api/v1/test` | prints the drawn test page (on `printer`, else the default) |
 | `GET /api/v1/printers` | the printers this machine offers |
 | `GET /api/v1/jobs?limit=` | recent jobs, newest first |
 | `GET`, `PUT /api/v1/settings` | the settings — from the app's own window only |
@@ -53,7 +53,7 @@ curl -H 'content-type: application/json' \
   -d "{\"image\":\"$(base64 -w0 receipt.png)\"}" http://127.0.0.1:14380/api/v1/print
 ```
 
-`POST /api/v1/print` takes `image` (base64 or a `data:image/png;base64,` URL) and, optionally, `width_dots`,
+`POST /api/v1/print` takes `image` (base64 or a `data:image/png;base64,` URL) and, optionally, `printer` (a printer's name; the default when absent), `width_dots`,
 `mode` (`text` — a sharp threshold, the default — or `photo` — Floyd–Steinberg dithering), `threshold` (0–255),
 `cut` (`partial`, `full`, `none`), `drawer`, `copies` (1–5), `feed_lines` and `job_id`.
 
@@ -71,6 +71,15 @@ curl -H 'content-type: application/json' \
 `https://landau.ir`, `https://www.landau.ir` and `http://localhost:3105`). The server checks the `Origin` itself
 — CORS alone would still let a page send a `text/plain` request — and accepts only JSON. A local program that
 sends no `Origin` may print.
+
+## Two printers at once
+
+A shop may run several printers, as it may run two card readers — one at the counter, one in the store room. Each is
+added under **Printers** with a name a page asks for (`a-z`, `0-9`, `-`, such as `counter` or `kitchen`), a label and its
+paper width; one of them is the default. A print names its printer with `"printer": "kitchen"`; one that names none goes to
+the default, and an unknown name answers `404` (`NO_SUCH_PRINTER`) and prints nothing. Each printer has its own queue, so
+two printers print at the same time while each keeps its own jobs in order. A `job_id` is remembered across all printers.
+Settings from version 0.1, with a single printer, become one printer named `default`.
 
 ## Connections
 
