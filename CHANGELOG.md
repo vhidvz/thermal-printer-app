@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
 ### Added
 
 - A local REST API that prints a caller's PNG on a thermal printer as ESC/POS raster, 58 or 80 mm. @vhidvz
@@ -18,4 +20,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
 - The console lists every printer with its own test buttons and sets the default. @vhidvz
 
-[unreleased]: https://github.com/vhidvz/thermal-printer-app/commits/main
+[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/vhidvz/thermal-printer-app/releases/tag/v0.1.0
