@@ -8,6 +8,7 @@ mod cups;
 mod device;
 mod network;
 mod sandbox;
+mod serial;
 #[cfg(windows)]
 mod windows;
 
@@ -19,6 +20,7 @@ pub use cups::Cups;
 pub use device::Device;
 pub use network::Network;
 pub use sandbox::Sandbox;
+pub use serial::{Serial, BAUDS};
 
 /// How far a job got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -123,10 +125,7 @@ pub fn open(
         }
         TransportKind::Network => Ok(Box::new(Network::new(target.name.clone()))),
         TransportKind::Device => Ok(Box::new(Device::new(PathBuf::from(&target.name)))),
-        // Task 6 replaces this with the real transport.
-        TransportKind::Serial => Err(TransportError::Failed(
-            "serial printing is not available in this build yet".to_string(),
-        )),
+        TransportKind::Serial => Ok(Box::new(Serial::from_target(target)?)),
         TransportKind::CupsRaw => Ok(Box::new(Cups::new(target.name.clone()))),
         #[cfg(windows)]
         TransportKind::WindowsSpooler => Ok(Box::new(windows::Spooler::new(target.name.clone()))),
@@ -148,5 +147,6 @@ pub async fn discover() -> Vec<PrinterInfo> {
         found.extend(cups::discover().await);
         found.extend(device::discover());
     }
+    found.extend(serial::discover());
     found
 }

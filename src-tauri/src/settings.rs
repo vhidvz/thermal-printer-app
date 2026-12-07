@@ -376,6 +376,22 @@ impl Settings {
                     printer.target.width_dots, printer.id
                 )));
             }
+            if printer.target.kind == TransportKind::Serial {
+                if printer.target.name.trim().is_empty() {
+                    return Err(SettingsError::Invalid(format!(
+                        "the serial printer \"{}\" needs a port such as COM3 or /dev/ttyUSB0",
+                        printer.id
+                    )));
+                }
+                if let Some(baud) = printer.target.baud {
+                    if !crate::transport::BAUDS.contains(&baud) {
+                        return Err(SettingsError::Invalid(format!(
+                            "{baud} is not a serial speed this app offers (printer \"{}\")",
+                            printer.id
+                        )));
+                    }
+                }
+            }
         }
         if let Some(default) = &self.default_printer {
             if !self.printers.iter().any(|p| &p.id == default) {
