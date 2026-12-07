@@ -400,6 +400,23 @@ impl Settings {
                 self.language
             )));
         }
+        if let Some(auth) = &self.auth {
+            if !(crate::auth::MIN_IDLE_MINUTES..=crate::auth::MAX_IDLE_MINUTES)
+                .contains(&auth.idle_minutes)
+            {
+                return Err(SettingsError::Invalid(format!(
+                    "the auto-lock must be {} to {} minutes, not {}",
+                    crate::auth::MIN_IDLE_MINUTES,
+                    crate::auth::MAX_IDLE_MINUTES,
+                    auth.idle_minutes
+                )));
+            }
+            if auth.hash.trim().is_empty() {
+                return Err(SettingsError::Invalid(
+                    "a password hash is empty".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 }

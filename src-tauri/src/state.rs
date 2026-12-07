@@ -24,6 +24,7 @@ pub fn build(settings_path: &Path) -> Shared {
         problem: RwLock::new(loaded.problem),
         migration: RwLock::new(loaded.migration),
         api: Mutex::new(None),
+        auth: Arc::new(crate::auth::AuthState::default()),
         version: env!("CARGO_PKG_VERSION"),
     })
 }

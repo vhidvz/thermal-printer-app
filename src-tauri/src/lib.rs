@@ -1,5 +1,6 @@
 //! Thermal Printer: a local REST bridge that prints a web page's receipt image on a thermal printer.
 
+pub mod auth;
 pub mod console;
 pub mod escpos;
 pub mod jobs;
@@ -137,6 +138,11 @@ pub fn run() {
             console::settings::console_reset,
             console::settings::api_restart,
             console::settings::app_info,
+            console::auth::auth_status,
+            console::auth::auth_unlock,
+            console::auth::auth_lock,
+            console::auth::auth_set_password,
+            console::auth::auth_remove_password,
         ])
         .setup(move |app| {
             spawn_server(state.clone());

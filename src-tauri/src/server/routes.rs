@@ -1,10 +1,14 @@
 //! The API's routes and their OpenAPI description.
 
 use super::{console_origin, refusal, Shared};
+use crate::console::settings::SettingsInput;
 use crate::escpos::{self, Cut, PrintOptions};
 use crate::jobs::{JobRecord, JobState, PrintRequest};
 use crate::raster::Mode;
-use crate::settings::{NamedPrinter, ResolveError, Settings};
+use crate::settings::{
+    Appearance, AuthView, InstallState, NamedPrinter, ResolveError, Settings, SettingsView,
+    UpdateView,
+};
 use crate::transport::{self, PrinterInfo, PrinterTarget};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -97,6 +101,12 @@ pub struct Jobs {
         JobRecord,
         JobState,
         Settings,
+        SettingsView,
+        crate::console::settings::SettingsInput,
+        AuthView,
+        UpdateView,
+        Appearance,
+        InstallState,
         NamedPrinter,
         PrinterTarget,
         PrinterInfo,
@@ -244,31 +254,39 @@ pub async fn jobs(State(state): State<Shared>, Query(q): Query<JobsQuery>) -> Js
 }
 
 /// The settings — the console's own origins only.
-#[utoipa::path(get, path = "/api/v1/settings", responses((status = 200, body = Settings), (status = 403)))]
+#[utoipa::path(get, path = "/api/v1/settings", responses((status = 200, body = SettingsView), (status = 403)))]
 pub async fn read_settings(State(state): State<Shared>, headers: HeaderMap) -> Response {
     if !from_console(&headers) {
         return console_only();
     }
-    Json(state.settings.read().expect("settings lock").clone()).into_response()
+    Json(state.settings.read().expect("settings lock").view()).into_response()
 }
 
 /// Replaces the settings — the console's own origins only. A port change applies after a restart.
-#[utoipa::path(put, path = "/api/v1/settings", request_body = Settings, responses((status = 200, body = Settings), (status = 400), (status = 403)))]
+#[utoipa::path(put, path = "/api/v1/settings", request_body = SettingsInput, responses((status = 200, body = SettingsView), (status = 400), (status = 403), (status = 423)))]
 pub async fn write_settings(
     State(state): State<Shared>,
     headers: HeaderMap,
-    Json(next): Json<Settings>,
+    Json(input): Json<crate::console::settings::SettingsInput>,
 ) -> Response {
     if !from_console(&headers) {
         return console_only();
     }
-    // Saved first: settings that cannot be written are not put in force either.
-    if let Err(e) = state.store.save(&next) {
-        return refusal(StatusCode::BAD_REQUEST, "BAD_SETTINGS", e.to_string());
+    if state.settings.read().expect("settings lock").auth.is_some() {
+        return refusal(
+            StatusCode::LOCKED,
+            "LOCKED",
+            "the console holds a password; its own window is the only place settings change",
+        );
     }
-    *state.settings.write().expect("settings lock") = next.clone();
-    *state.problem.write().expect("problem lock") = None;
-    Json(next).into_response()
+    // Saved first: settings that cannot be written are not put in force either.
+    match crate::console::settings::save_settings(&state, input) {
+        Ok(view) => {
+            *state.problem.write().expect("problem lock") = None;
+            Json(view).into_response()
+        }
+        Err(e) => refusal(StatusCode::BAD_REQUEST, "BAD_SETTINGS", e),
+    }
 }
 
 fn from_console(headers: &HeaderMap) -> bool {
@@ -362,9 +380,19 @@ mod tests {
             problem: RwLock::new(None),
             migration: RwLock::new(None),
             api: Mutex::new(None),
+            auth: Arc::new(crate::auth::AuthState::default()),
             version: "0.0.0-test",
         });
         Harness { state, dir }
+    }
+
+    fn put_settings(s: &Settings) -> Request<Body> {
+        let input = crate::console::settings::SettingsInput::from_settings(s);
+        Request::put("/api/v1/settings")
+            .header("content-type", "application/json")
+            .header("origin", "http://tauri.localhost")
+            .body(Body::from(serde_json::to_string(&input).unwrap()))
+            .unwrap()
     }
 
     fn printed(h: &Harness) -> usize {
@@ -703,23 +731,29 @@ mod tests {
         let h = harness(false);
         let mut next = Settings::default();
         next.threshold = 150;
-        let put = |s: &Settings| {
-            Request::put("/api/v1/settings")
-                .header("content-type", "application/json")
-                .header("origin", "http://tauri.localhost")
-                .body(Body::from(serde_json::to_string(s).unwrap()))
-                .unwrap()
-        };
-        let (status, body, _) = call(&h, put(&next)).await;
+        let (status, body, _) = call(&h, put_settings(&next)).await;
         assert_eq!(
             (status, body["threshold"].as_u64()),
             (StatusCode::OK, Some(150))
         );
         assert_eq!(h.state.store.load().settings.threshold, 150);
         next.port = 0;
-        let (status, _, _) = call(&h, put(&next)).await;
+        let (status, _, _) = call(&h, put_settings(&next)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(h.state.settings.read().unwrap().port, 14380);
+    }
+
+    #[tokio::test]
+    async fn http_settings_writes_are_refused_when_a_password_exists() {
+        let h = harness(false);
+        h.state.settings.write().unwrap().auth = Some(crate::settings::Auth {
+            hash: crate::auth::hash_password("secret-123").unwrap(),
+            idle_minutes: 15,
+        });
+        let next = Settings::default();
+        let (status, body, _) = call(&h, put_settings(&next)).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        assert_eq!(body["code"], "LOCKED");
     }
 
     #[tokio::test]

@@ -34,6 +34,8 @@ pub struct AppState {
     pub migration: RwLock<Option<crate::settings::MigrationNote>>,
     /// The running listener, so a port change can replace it without quitting the app.
     pub api: Mutex<Option<Api>>,
+    /// The unlocked deadline of the console password, in memory only.
+    pub auth: Arc<crate::auth::AuthState>,
     pub version: &'static str,
 }
 

@@ -12,7 +12,7 @@ use tauri::State;
 
 /// What the settings screen sends: everything a person edits, and nothing it does not (no hash,
 /// no install state, no update timestamps).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct SettingsInput {
     pub port: u16,
     pub allowed_origins: Vec<String>,
@@ -70,6 +70,7 @@ pub fn read_settings(state: &Shared) -> SettingsView {
 /// Replaces the editable settings, refusing anything the app cannot run with; the file is written
 /// before the answer, so a failed save changes nothing.
 pub fn save_settings(state: &Shared, input: SettingsInput) -> Result<SettingsView, String> {
+    crate::auth::require_unlocked(state)?;
     let mut next = state.settings.read().expect("settings lock").clone();
     input.apply(&mut next);
     next.validate().map_err(|e| e.to_string())?;
@@ -84,6 +85,7 @@ pub fn migration(state: &Shared) -> Option<MigrationNote> {
 }
 
 pub fn acknowledge_migration(state: &Shared) -> Result<(), String> {
+    crate::auth::require_unlocked(state)?;
     let settings = state.settings.read().expect("settings lock").clone();
     state
         .store
@@ -103,6 +105,7 @@ pub fn backup(state: &Shared) -> Result<String, String> {
 }
 
 pub fn restore(state: &Shared, data: &str) -> Result<SettingsView, String> {
+    crate::auth::require_unlocked(state)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|e| format!("the backup is not valid base64: {e}"))?;
@@ -117,6 +120,7 @@ pub fn restore(state: &Shared, data: &str) -> Result<SettingsView, String> {
 }
 
 pub fn reset(state: &Shared, scope: ResetScope) -> Result<SettingsView, String> {
+    crate::auth::require_unlocked(state)?;
     let next = state.settings.read().expect("settings lock").reset(scope);
     state.store.save(&next).map_err(|e| e.to_string())?;
     let view = next.view();
@@ -170,6 +174,7 @@ pub fn console_reset(state: State<'_, Shared>, scope: ResetScope) -> Result<Sett
 
 #[tauri::command]
 pub async fn api_restart(state: State<'_, Shared>) -> Result<String, String> {
+    crate::auth::require_unlocked(state.inner())?;
     let state = state.inner().clone();
     crate::server::restart(&state).await
 }
