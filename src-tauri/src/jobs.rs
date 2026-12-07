@@ -107,10 +107,6 @@ struct Inner {
 /// The queue's state, shared with the task each job runs in.
 struct Shared {
     inner: Mutex<Inner>,
-    /// One turn per physical printer, held for the whole of a job — its image and its bytes — so a printer's jobs
-    /// print in the order their turns were taken and never interleave on its wire, while two printers print at once.
-    /// Keyed by the connection, not the name a caller uses: two names for one printer still share its turn.
-    turns: Mutex<HashMap<(TransportKind, String), Arc<tokio::sync::Mutex<()>>>>,
     /// One claim per `job_id` while a job with it is waiting or printing, taken before any printer's turn — always in
     /// that order, so two locks never deadlock. It keeps the idempotency global: a twin sent to another printer waits
     /// on the claim, then finds the first job's record, instead of printing on its own printer at the same time.
@@ -145,6 +141,7 @@ impl Drop for Claim {
 
 pub struct JobQueue {
     shared: Arc<Shared>,
+    connections: Arc<crate::connections::Connections>,
 }
 
 impl JobQueue {
@@ -172,14 +169,19 @@ impl JobQueue {
         JobQueue {
             shared: Arc::new(Shared {
                 inner: Mutex::new(inner),
-                turns: Mutex::new(HashMap::new()),
                 claims: Mutex::new(HashMap::new()),
                 opener,
                 window,
                 path,
                 persist_warned: AtomicBool::new(false),
             }),
+            connections: Arc::new(crate::connections::Connections::default()),
         }
+    }
+
+    /// The printer turns this queue holds, shared with the status reader.
+    pub fn connections(&self) -> Arc<crate::connections::Connections> {
+        self.connections.clone()
     }
 
     /// Rasterises and prints `req` on `target`. An image that cannot be printed is the caller's
@@ -198,7 +200,7 @@ impl JobQueue {
             return Ok(record);
         }
         let claim = Shared::claim(&self.shared, req.job_id.as_deref()).await;
-        let turn = self.shared.turn_of(target).lock_owned().await;
+        let turn = self.connections.turn(target).await;
         let (shared, target) = (self.shared.clone(), target.clone());
         // The header is enough to warn about a width mismatch; the pixels stay for the blocking task.
         let source_width = image::ImageReader::new(std::io::Cursor::new(&req.png))
@@ -254,7 +256,7 @@ impl JobQueue {
         source: JobSource,
     ) -> JobRecord {
         let claim = Shared::claim(&self.shared, job_id.as_deref()).await;
-        let turn = self.shared.turn_of(target).lock_owned().await;
+        let turn = self.connections.turn(target).await;
         let (shared, target) = (self.shared.clone(), target.clone());
         tokio::spawn(async move {
             let (_claim, _turn) = (claim, turn);
@@ -334,15 +336,6 @@ impl Shared {
             job_id,
             guard: Some(guard),
         })
-    }
-
-    /// The turn of the physical printer `target` reaches, made on its first job.
-    fn turn_of(&self, target: &PrinterTarget) -> Arc<tokio::sync::Mutex<()>> {
-        let mut turns = self.turns.lock().expect("turns lock");
-        turns
-            .entry((target.kind, target.name.clone()))
-            .or_default()
-            .clone()
     }
 
     /// Sends one job and records it, from acceptance to outcome. The caller holds the turn.

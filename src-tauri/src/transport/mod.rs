@@ -106,6 +106,11 @@ pub struct PrinterInfo {
 pub trait Transport: Send + Sync {
     /// Sends a whole job. `bitmap` is what the bytes draw, for transports that keep a preview.
     async fn send(&self, bytes: &[u8], bitmap: &Bitmap) -> Result<Delivery, TransportError>;
+
+    /// Asks the printer how it is; a connection that cannot answer says `UNKNOWN`.
+    async fn status(&self) -> Result<crate::status::PrinterStatus, TransportError> {
+        Ok(crate::status::PrinterStatus::Unknown)
+    }
 }
 
 /// The transport for `target`. `sandbox_dir` is used only when the target is the sandbox and names

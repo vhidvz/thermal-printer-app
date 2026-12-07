@@ -9,12 +9,13 @@ use crate::settings::{
     Appearance, AuthView, InstallState, NamedPrinter, ResolveError, Settings, SettingsView,
     UpdateView,
 };
-use crate::transport::{self, PrinterInfo, PrinterTarget};
+use crate::transport::{self, PrinterInfo, PrinterTarget, TransportKind};
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
@@ -25,13 +26,57 @@ pub struct Health {
     /// The printer a print naming none goes to, or null until one is chosen.
     pub printer: Option<PrinterTarget>,
     /// Every printer, by the name a print may ask for.
-    pub printers: Vec<NamedPrinter>,
+    pub printers: Vec<HealthPrinter>,
     /// The name of the printer a print naming none goes to.
     pub default_printer: Option<String>,
     /// Whether a print would go anywhere.
     pub ready: bool,
     /// A settings file that could not be read at start.
     pub problem: Option<String>,
+    pub uptime_secs: u64,
+}
+
+/// A configured printer with the last state the core has seen for it — never a live query here,
+/// because health is polled often and a status query is not free.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HealthPrinter {
+    pub id: String,
+    pub label: String,
+    #[serde(flatten)]
+    pub target: PrinterTarget,
+    pub status: crate::status::PrinterStatus,
+    pub status_at: Option<DateTime<Utc>>,
+    pub status_stale: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PrinterStates {
+    pub printers: Vec<PrinterState>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PrinterState {
+    pub id: String,
+    pub status: crate::status::PrinterStatus,
+    pub at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CheckBody {
+    /// A configured printer's name.
+    pub printer: Option<String>,
+    /// Or a connection to test before saving it.
+    pub kind: Option<TransportKind>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CheckResult {
+    pub reachable: bool,
+    pub status: crate::status::PrinterStatus,
+    pub detail: Option<String>,
 }
 
 /// A print job: a PNG of the receipt, rendered by the caller at the paper's width.
@@ -88,6 +133,8 @@ pub struct Jobs {
         printers,
         print,
         test_page,
+        printer_states,
+        check_printer,
         jobs,
         clear_jobs,
         read_settings,
@@ -95,6 +142,11 @@ pub struct Jobs {
     ),
     components(schemas(
         Health,
+        HealthPrinter,
+        PrinterStates,
+        PrinterState,
+        CheckBody,
+        CheckResult,
         PrintBody,
         TestBody,
         Printers,
@@ -121,6 +173,8 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/printers", get(printers))
+        .route("/api/v1/printers/status", get(printer_states))
+        .route("/api/v1/printers/test", post(check_printer))
         .route("/api/v1/print", post(print))
         .route("/api/v1/test", post(test_page))
         .route("/api/v1/jobs", get(jobs).delete(clear_jobs))
@@ -136,14 +190,35 @@ pub fn routes() -> Router<Shared> {
 pub async fn health(State(state): State<Shared>) -> Json<Health> {
     let settings = state.settings.read().expect("settings lock").clone();
     let default = settings.resolve(None).ok();
+    let printers = settings
+        .printers
+        .iter()
+        .map(|printer| {
+            let fresh = state.statuses.get(&printer.id);
+            let stale = state.statuses.get_stale(&printer.id);
+            let reading = fresh.clone().or_else(|| stale.clone());
+            HealthPrinter {
+                id: printer.id.clone(),
+                label: printer.label.clone(),
+                target: printer.target.clone(),
+                status: reading
+                    .as_ref()
+                    .map(|r| r.status)
+                    .unwrap_or(crate::status::PrinterStatus::Unknown),
+                status_at: reading.as_ref().map(|r| r.at),
+                status_stale: fresh.is_none() && stale.is_some(),
+            }
+        })
+        .collect();
     Json(Health {
         ok: true,
         version: state.version.to_string(),
-        ready: default.is_some(),
         printer: default.as_ref().map(|p| p.target.clone()),
+        printers,
         default_printer: default.map(|p| p.id),
-        printers: settings.printers,
+        ready: settings.resolve(None).is_ok(),
         problem: state.problem.read().expect("problem lock").clone(),
+        uptime_secs: state.started.elapsed().as_secs(),
     })
 }
 
@@ -257,6 +332,84 @@ pub async fn test_page(State(state): State<Shared>, body: Option<Json<TestBody>>
         ),
         Err(e) => refusal(StatusCode::BAD_REQUEST, "BAD_REQUEST", e.to_string()),
     }
+}
+
+/// A configured printer's state, read now when possible; a printing printer answers from the cache.
+#[utoipa::path(get, path = "/api/v1/printers/status", responses((status = 200, body = PrinterStates)))]
+pub async fn printer_states(State(state): State<Shared>) -> Json<PrinterStates> {
+    let printers = state
+        .settings
+        .read()
+        .expect("settings lock")
+        .printers
+        .clone();
+    let mut listed = Vec::new();
+    for printer in &printers {
+        let (reading, stale) = crate::status::reading_for(&state, printer).await;
+        listed.push(PrinterState {
+            id: printer.id.clone(),
+            status: reading.status,
+            at: Some(reading.at),
+            stale,
+            detail: reading.detail,
+        });
+    }
+    Json(PrinterStates { printers: listed })
+}
+
+/// Opens a printer without printing, to answer "is this the right address?".
+#[utoipa::path(post, path = "/api/v1/printers/test", request_body = CheckBody,
+    responses((status = 200, body = CheckResult), (status = 403), (status = 409)))]
+pub async fn check_printer(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<CheckBody>,
+) -> Response {
+    if !from_console(&headers) {
+        return console_only();
+    }
+    let target = if let Some(id) = body.printer.as_deref() {
+        match state
+            .settings
+            .read()
+            .expect("settings lock")
+            .resolve(Some(id))
+        {
+            Ok(printer) => printer.target,
+            Err(e) => return unresolved(e),
+        }
+    } else if let (Some(kind), Some(name)) = (body.kind, body.name) {
+        PrinterTarget {
+            kind,
+            name,
+            width_dots: 576,
+            baud: Some(crate::settings::DEFAULT_BAUD),
+            flow: crate::transport::FlowControl::XonXoff,
+        }
+    } else {
+        return refusal(
+            StatusCode::CONFLICT,
+            "NO_PRINTER",
+            "name a configured printer, or a connection kind and name to test",
+        );
+    };
+    let unknown = |detail: String| CheckResult {
+        reachable: false,
+        status: crate::status::PrinterStatus::Unknown,
+        detail: Some(detail),
+    };
+    let result = match crate::transport::open(&target, std::path::Path::new(".")) {
+        Ok(transport) => match transport.status().await {
+            Ok(status) => CheckResult {
+                reachable: true,
+                status,
+                detail: None,
+            },
+            Err(e) => unknown(e.to_string()),
+        },
+        Err(e) => unknown(e.to_string()),
+    };
+    Json(result).into_response()
 }
 
 /// The newest jobs first (50 unless `limit` says otherwise, at most 200).
@@ -410,6 +563,8 @@ mod tests {
             migration: RwLock::new(None),
             api: Mutex::new(None),
             auth: Arc::new(crate::auth::AuthState::default()),
+            statuses: crate::status::StatusCache::new(std::time::Duration::from_secs(5)),
+            started: std::time::Instant::now(),
             version: "0.0.0-test",
         });
         Harness { state, dir }
@@ -800,6 +955,65 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["origin"], "https://landau.ir");
         assert_eq!(body["source"], "print");
+    }
+
+    #[tokio::test]
+    async fn a_spooler_printer_reports_unknown_not_ready() {
+        let h = harness(false);
+        h.state.settings.write().unwrap().printers = vec![crate::settings::NamedPrinter {
+            id: "counter".into(),
+            label: String::new(),
+            target: PrinterTarget {
+                kind: TransportKind::WindowsSpooler,
+                name: "XP-80C".into(),
+                width_dots: 576,
+                baud: None,
+                flow: crate::transport::FlowControl::XonXoff,
+            },
+        }];
+        let request = Request::get("/api/v1/printers/status")
+            .header("origin", "tauri://localhost")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body, _) = call(&h, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["printers"][0]["id"], "counter");
+        assert_eq!(body["printers"][0]["status"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn printers_status_lists_configured_printers_only() {
+        let h = harness(true);
+        let request = Request::get("/api/v1/printers/status")
+            .header("origin", "tauri://localhost")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body, _) = call(&h, request).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids: Vec<&str> = body["printers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["counter", "kitchen"]);
+    }
+
+    #[tokio::test]
+    async fn test_without_a_printer_answers_unreachable() {
+        let h = harness(false);
+        let (status, body, _) = call(
+            &h,
+            post(
+                "/api/v1/printers/test",
+                Some("tauri://localhost"),
+                serde_json::json!({ "kind": "network", "name": "127.0.0.1:1" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["reachable"], false);
+        assert_eq!(body["status"], "unknown");
     }
 
     #[tokio::test]

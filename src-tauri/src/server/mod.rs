@@ -36,6 +36,9 @@ pub struct AppState {
     pub api: Mutex<Option<Api>>,
     /// The unlocked deadline of the console password, in memory only.
     pub auth: Arc<crate::auth::AuthState>,
+    /// The last state heard from each printer, refreshed by the poller and the status screen.
+    pub statuses: crate::status::StatusCache,
+    pub started: std::time::Instant,
     pub version: &'static str,
 }
 

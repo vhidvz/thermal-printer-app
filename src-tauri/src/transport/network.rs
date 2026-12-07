@@ -15,6 +15,19 @@ impl Network {
     pub fn new(address: String) -> Self {
         Network { address }
     }
+
+    fn check_address(&self) -> Result<&str, TransportError> {
+        let address = self.address.trim();
+        if address
+            .rsplit_once(':')
+            .is_none_or(|(host, port)| host.is_empty() || port.parse::<u16>().is_err())
+        {
+            return Err(TransportError::Failed(format!(
+                "the network printer \"{address}\" needs a host:port address, for example 192.168.1.50:9100"
+            )));
+        }
+        Ok(address)
+    }
 }
 
 #[async_trait::async_trait]
@@ -44,6 +57,36 @@ impl Transport for Network {
             Err(_) => Err(TransportError::Failed(format!(
                 "the network printer {address} did not take the job within {} seconds",
                 TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
+    async fn status(&self) -> Result<crate::status::PrinterStatus, TransportError> {
+        use crate::status::{self, PrinterStatus};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let address = self.check_address()?.to_string();
+        let label = address.clone();
+        let query = async move {
+            let mut socket = tokio::net::TcpStream::connect(&address).await?;
+            let mut byte = [0u8; 1];
+            socket.write_all(&status::query(2)).await?;
+            socket.read_exact(&mut byte).await?;
+            let cause = status::from_offline_cause(byte[0]);
+            if !matches!(cause, PrinterStatus::Unknown | PrinterStatus::Ready) {
+                return Ok::<crate::status::PrinterStatus, std::io::Error>(cause);
+            }
+            socket.write_all(&status::query(4)).await?;
+            socket.read_exact(&mut byte).await?;
+            Ok(status::from_paper_sensor(byte[0]))
+        };
+        match tokio::time::timeout(status::STATUS_TIMEOUT, query).await {
+            Ok(Ok(status)) => Ok(status),
+            Ok(Err(e)) => Err(TransportError::failed(
+                &format!("asking the network printer {label}"),
+                e,
+            )),
+            Err(_) => Err(TransportError::Failed(format!(
+                "the network printer {label} did not answer the status query"
             ))),
         }
     }

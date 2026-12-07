@@ -32,6 +32,8 @@ pub fn build(settings_path: &Path) -> Shared {
         migration: RwLock::new(loaded.migration),
         api: Mutex::new(None),
         auth: Arc::new(crate::auth::AuthState::default()),
+        statuses: crate::status::StatusCache::new(std::time::Duration::from_secs(5)),
+        started: std::time::Instant::now(),
         version: env!("CARGO_PKG_VERSION"),
     })
 }

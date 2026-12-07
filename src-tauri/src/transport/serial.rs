@@ -6,7 +6,7 @@ use super::{Delivery, PrinterInfo, PrinterTarget, Transport, TransportError, Tra
 use crate::raster::Bitmap;
 use crate::settings::DEFAULT_BAUD;
 use crate::transport::FlowControl;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::time::Duration;
 
 /// The speeds the console offers; anything else is refused rather than silently coerced.
@@ -64,6 +64,39 @@ impl Transport for Serial {
         .map_err(|e| TransportError::Failed(format!("the serial task stopped: {e}")))?
         .map_err(TransportError::Failed)?;
         Ok(Delivery::Sent)
+    }
+
+    async fn status(&self) -> Result<crate::status::PrinterStatus, TransportError> {
+        use crate::status::{self, PrinterStatus};
+        let (path, baud, flow) = (self.path.clone(), self.baud, self.flow);
+        tokio::task::spawn_blocking(move || -> Result<PrinterStatus, String> {
+            let mut port = serialport::new(&path, baud)
+                .flow_control(flow_control(flow))
+                .timeout(status::STATUS_TIMEOUT)
+                .open()
+                .map_err(|e| format!("{path}: {e}"))?;
+            let _ = port.write_data_terminal_ready(true);
+            let _ = port.write_request_to_send(true);
+            let mut byte = [0u8; 1];
+            port.write_all(&status::query(2))
+                .map_err(|e| format!("{path}: {e}"))?;
+            port.flush().map_err(|e| format!("{path}: {e}"))?;
+            port.read_exact(&mut byte)
+                .map_err(|e| format!("{path}: {e}"))?;
+            let cause = status::from_offline_cause(byte[0]);
+            if !matches!(cause, PrinterStatus::Unknown | PrinterStatus::Ready) {
+                return Ok(cause);
+            }
+            port.write_all(&status::query(4))
+                .map_err(|e| format!("{path}: {e}"))?;
+            port.flush().map_err(|e| format!("{path}: {e}"))?;
+            port.read_exact(&mut byte)
+                .map_err(|e| format!("{path}: {e}"))?;
+            Ok(status::from_paper_sensor(byte[0]))
+        })
+        .await
+        .map_err(|e| TransportError::Failed(format!("the serial task stopped: {e}")))?
+        .map_err(TransportError::Failed)
     }
 }
 

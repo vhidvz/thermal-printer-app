@@ -1,6 +1,7 @@
 //! Thermal Printer: a local REST bridge that prints a web page's receipt image on a thermal printer.
 
 pub mod auth;
+pub mod connections;
 pub mod console;
 pub mod escpos;
 pub mod jobs;
@@ -8,6 +9,7 @@ pub mod raster;
 pub mod server;
 pub mod settings;
 pub mod state;
+pub mod status;
 pub mod transport;
 
 use server::Shared;
@@ -152,6 +154,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             spawn_server(state.clone());
+            crate::status::spawn_poller(state.clone());
 
             let open = MenuItem::with_id(app, "open", "Open / باز کردن", true, None::<&str>)?;
             let test = MenuItem::with_id(
