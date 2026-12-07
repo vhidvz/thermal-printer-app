@@ -15,7 +15,10 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 /// The largest request body accepted: a tall 80 mm receipt as a PNG is far below it.
@@ -29,7 +32,64 @@ pub struct AppState {
     pub problem: RwLock<Option<String>>,
     /// A settings file upgraded from an older format; shown once, then acknowledged.
     pub migration: RwLock<Option<crate::settings::MigrationNote>>,
+    /// The running listener, so a port change can replace it without quitting the app.
+    pub api: Mutex<Option<Api>>,
     pub version: &'static str,
+}
+
+/// A bound API listener and the switch that stops it.
+pub struct Api {
+    handle: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl Api {
+    /// Asks the listener to stop, waiting up to two seconds before taking the task down.
+    pub async fn stop(self) {
+        let _ = self.shutdown.send(true);
+        let mut handle = self.handle;
+        tokio::select! {
+            _ = &mut handle => {}
+            _ = tokio::time::sleep(Duration::from_secs(2)) => handle.abort(),
+        }
+    }
+}
+
+/// Binds the configured port and serves in the background; the returned [`Api`] keeps it alive.
+pub async fn start(state: &Shared) -> Result<Api, String> {
+    let port = state.settings.read().expect("settings lock").port;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("the API could not listen on 127.0.0.1:{port}: {e}"))?;
+    let (shutdown, mut watch) = watch::channel(false);
+    let router = router(state.clone());
+    let handle = tokio::spawn(async move {
+        let served = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                while !*watch.borrow() {
+                    if watch.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+        if let Err(e) = served {
+            tracing::error!("the API stopped: {e}");
+        }
+    });
+    Ok(Api { handle, shutdown })
+}
+
+/// Replaces the listener with one on the current port setting; the console's port switch.
+pub async fn restart(state: &Shared) -> Result<String, String> {
+    let previous = state.api.lock().expect("api lock").take();
+    if let Some(api) = previous {
+        api.stop().await;
+    }
+    let api = start(state).await?;
+    *state.api.lock().expect("api lock") = Some(api);
+    let port = state.settings.read().expect("settings lock").port;
+    Ok(format!("http://127.0.0.1:{port}"))
 }
 
 pub type Shared = Arc<AppState>;

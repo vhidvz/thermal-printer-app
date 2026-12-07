@@ -4,7 +4,7 @@ use crate::jobs::{default_opener, JobQueue};
 use crate::server::{AppState, Shared};
 use crate::settings::SettingsStore;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// The state for settings kept at `settings_path`; the sandbox folder sits beside that file.
 pub fn build(settings_path: &Path) -> Shared {
@@ -23,6 +23,7 @@ pub fn build(settings_path: &Path) -> Shared {
         jobs: Arc::new(JobQueue::new(default_opener(sandbox))),
         problem: RwLock::new(loaded.problem),
         migration: RwLock::new(loaded.migration),
+        api: Mutex::new(None),
         version: env!("CARGO_PKG_VERSION"),
     })
 }

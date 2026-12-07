@@ -1,5 +1,6 @@
 //! Thermal Printer: a local REST bridge that prints a web page's receipt image on a thermal printer.
 
+pub mod console;
 pub mod escpos;
 pub mod jobs;
 pub mod raster;
@@ -22,11 +23,14 @@ pub fn init_tracing() {
 
 /// Serves the API; a failure to listen becomes the problem the console shows, never only a log line.
 pub async fn serve_or_record(state: Shared) {
-    if let Err(e) = server::serve(state.clone()).await {
-        let port = state.settings.read().expect("settings lock").port;
-        let message = format!("the API could not listen on 127.0.0.1:{port}: {e}");
-        tracing::error!("{message}");
-        *state.problem.write().expect("problem lock") = Some(message);
+    match server::start(&state).await {
+        Ok(api) => {
+            *state.api.lock().expect("api lock") = Some(api);
+        }
+        Err(message) => {
+            tracing::error!("{message}");
+            *state.problem.write().expect("problem lock") = Some(message);
+        }
     }
 }
 
@@ -121,7 +125,19 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .manage(state.clone())
-        .invoke_handler(tauri::generate_handler![api_base, startup_problem])
+        .invoke_handler(tauri::generate_handler![
+            api_base,
+            startup_problem,
+            console::settings::console_settings_get,
+            console::settings::console_settings_put,
+            console::settings::console_migration,
+            console::settings::console_migration_ack,
+            console::settings::console_backup,
+            console::settings::console_restore,
+            console::settings::console_reset,
+            console::settings::api_restart,
+            console::settings::app_info,
+        ])
         .setup(move |app| {
             spawn_server(state.clone());
 

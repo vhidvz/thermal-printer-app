@@ -2,7 +2,7 @@
 
 use crate::escpos::Cut;
 use crate::raster::Mode;
-use crate::transport::{FlowControl, PrinterTarget, TransportKind};
+use crate::transport::{PrinterTarget, TransportKind};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -112,7 +112,7 @@ pub struct Loaded {
     pub migration: Option<MigrationNote>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MigrationNote {
     pub from: u32,
     pub to: u32,
@@ -571,7 +571,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::TransportKind;
+    use crate::transport::{FlowControl, TransportKind};
 
     #[test]
     fn defaults_when_there_is_no_file() {

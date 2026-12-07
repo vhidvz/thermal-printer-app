@@ -319,7 +319,7 @@ mod tests {
     use axum::http::Request;
     use base64::Engine;
     use image::{Rgba, RgbaImage};
-    use std::sync::{Arc, RwLock};
+    use std::sync::{Arc, Mutex, RwLock};
     use tower::ServiceExt;
 
     struct Harness {
@@ -361,6 +361,7 @@ mod tests {
             jobs: Arc::new(JobQueue::new(default_opener(dir.path().join("sandbox")))),
             problem: RwLock::new(None),
             migration: RwLock::new(None),
+            api: Mutex::new(None),
             version: "0.0.0-test",
         });
         Harness { state, dir }
