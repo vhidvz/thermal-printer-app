@@ -100,7 +100,13 @@ fn print_test_page(state: Shared) {
                 Ok(page) => {
                     let record = state
                         .jobs
-                        .submit_bitmap(&printer.target, page, Default::default(), None)
+                        .submit_bitmap(
+                            &printer.target,
+                            page,
+                            Default::default(),
+                            None,
+                            crate::jobs::JobSource::Tray,
+                        )
                         .await;
                     tracing::info!(printer = %printer.id, state = ?record.state, "test page");
                 }

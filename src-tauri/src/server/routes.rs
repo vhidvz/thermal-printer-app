@@ -3,7 +3,7 @@
 use super::{console_origin, refusal, Shared};
 use crate::console::settings::SettingsInput;
 use crate::escpos::{self, Cut, PrintOptions};
-use crate::jobs::{JobRecord, JobState, PrintRequest};
+use crate::jobs::{JobRecord, JobSource, JobState, PrintRequest};
 use crate::raster::Mode;
 use crate::settings::{
     Appearance, AuthView, InstallState, NamedPrinter, ResolveError, Settings, SettingsView,
@@ -11,7 +11,7 @@ use crate::settings::{
 };
 use crate::transport::{self, PrinterInfo, PrinterTarget};
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -89,6 +89,7 @@ pub struct Jobs {
         print,
         test_page,
         jobs,
+        clear_jobs,
         read_settings,
         write_settings
     ),
@@ -122,7 +123,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/printers", get(printers))
         .route("/api/v1/print", post(print))
         .route("/api/v1/test", post(test_page))
-        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/jobs", get(jobs).delete(clear_jobs))
         .route("/api/v1/settings", get(read_settings).put(write_settings))
         .merge(
             utoipa_swagger_ui::SwaggerUi::new("/api/docs")
@@ -158,8 +159,16 @@ pub async fn printers() -> Json<Printers> {
 /// when the printer refused it; 400, 409, 413 or 415 when nothing was attempted.
 #[utoipa::path(post, path = "/api/v1/print", request_body = PrintBody,
     responses((status = 200, body = JobRecord), (status = 502, body = JobRecord), (status = 400), (status = 409), (status = 413), (status = 415)))]
-pub async fn print(State(state): State<Shared>, Json(body): Json<PrintBody>) -> Response {
+pub async fn print(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<PrintBody>,
+) -> Response {
     let settings = state.settings.read().expect("settings lock").clone();
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let mut target = match settings.resolve(body.printer.as_deref()) {
         Ok(printer) => printer.target,
         Err(e) => return unresolved(e),
@@ -209,6 +218,7 @@ pub async fn print(State(state): State<Shared>, Json(body): Json<PrintBody>) -> 
             feed_lines: body.feed_lines.unwrap_or(settings.feed_lines),
         },
         job_id: body.job_id.filter(|id| !id.trim().is_empty()),
+        origin,
     };
     match state.jobs.submit(&target, request).await {
         Ok(record) => record_response(record),
@@ -236,7 +246,13 @@ pub async fn test_page(State(state): State<Shared>, body: Option<Json<TestBody>>
         Ok(page) => record_response(
             state
                 .jobs
-                .submit_bitmap(&target, page, PrintOptions::default(), None)
+                .submit_bitmap(
+                    &target,
+                    page,
+                    PrintOptions::default(),
+                    None,
+                    JobSource::Test,
+                )
                 .await,
         ),
         Err(e) => refusal(StatusCode::BAD_REQUEST, "BAD_REQUEST", e.to_string()),
@@ -251,6 +267,19 @@ pub async fn jobs(State(state): State<Shared>, Query(q): Query<JobsQuery>) -> Js
             .jobs
             .recent(q.limit.unwrap_or(50).min(crate::jobs::LOG_SIZE)),
     })
+}
+
+/// Empties the job history; console only, and only while unlocked.
+#[utoipa::path(delete, path = "/api/v1/jobs", responses((status = 204), (status = 403), (status = 423)))]
+pub async fn clear_jobs(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !from_console(&headers) {
+        return console_only();
+    }
+    if let Err(e) = crate::auth::require_unlocked(&state) {
+        return refusal(StatusCode::LOCKED, "LOCKED", e);
+    }
+    state.jobs.clear();
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// The settings — the console's own origins only.
@@ -754,6 +783,56 @@ mod tests {
         let (status, body, _) = call(&h, put_settings(&next)).await;
         assert_eq!(status, StatusCode::LOCKED);
         assert_eq!(body["code"], "LOCKED");
+    }
+
+    #[tokio::test]
+    async fn a_print_records_the_origin_it_came_from() {
+        let h = harness(true);
+        let (status, body, _) = call(
+            &h,
+            post(
+                "/api/v1/print",
+                Some("https://landau.ir"),
+                serde_json::json!({ "image": receipt_b64() }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["origin"], "https://landau.ir");
+        assert_eq!(body["source"], "print");
+    }
+
+    #[tokio::test]
+    async fn clearing_jobs_needs_an_unlocked_console() {
+        let h = harness(true);
+        call(
+            &h,
+            post(
+                "/api/v1/print",
+                None,
+                serde_json::json!({ "image": receipt_b64() }),
+            ),
+        )
+        .await;
+        h.state.settings.write().unwrap().auth = Some(crate::settings::Auth {
+            hash: crate::auth::hash_password("secret-123").unwrap(),
+            idle_minutes: 15,
+        });
+        let clear = || {
+            Request::delete("/api/v1/jobs")
+                .header("origin", "tauri://localhost")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, _, _) = call(&h, clear()).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        h.state
+            .auth
+            .unlock(&h.state.settings.read().unwrap(), "secret-123")
+            .unwrap();
+        let (status, _, _) = call(&h, clear()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(h.state.jobs.recent(10).is_empty());
     }
 
     #[tokio::test]

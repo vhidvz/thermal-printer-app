@@ -20,7 +20,14 @@ pub fn build(settings_path: &Path) -> Shared {
     Arc::new(AppState {
         settings: RwLock::new(loaded.settings),
         store,
-        jobs: Arc::new(JobQueue::new(default_opener(sandbox))),
+        jobs: Arc::new(JobQueue::with_store(
+            default_opener(sandbox),
+            crate::jobs::IDEMPOTENCY_WINDOW,
+            settings_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("jobs.json"),
+        )),
         problem: RwLock::new(loaded.problem),
         migration: RwLock::new(loaded.migration),
         api: Mutex::new(None),
@@ -77,6 +84,7 @@ mod tests {
                 crate::raster::Bitmap::blank(64, 1),
                 Default::default(),
                 None,
+                crate::jobs::JobSource::Test,
             )
             .await;
         assert!(record
