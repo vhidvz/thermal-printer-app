@@ -22,7 +22,10 @@ impl Transport for Network {
     async fn send(&self, bytes: &[u8], _bitmap: &Bitmap) -> Result<Delivery, TransportError> {
         use tokio::io::AsyncWriteExt;
         let address = self.address.trim();
-        if address.rsplit_once(':').is_none_or(|(host, port)| host.is_empty() || port.parse::<u16>().is_err()) {
+        if address
+            .rsplit_once(':')
+            .is_none_or(|(host, port)| host.is_empty() || port.parse::<u16>().is_err())
+        {
             return Err(TransportError::Failed(format!(
                 "the network printer \"{address}\" needs a host:port address, for example 192.168.1.50:9100"
             )));
@@ -34,7 +37,10 @@ impl Transport for Network {
         };
         match tokio::time::timeout(TIMEOUT, write).await {
             Ok(Ok(())) => Ok(Delivery::Sent),
-            Ok(Err(e)) => Err(TransportError::failed(&format!("sending to the network printer {address}"), e)),
+            Ok(Err(e)) => Err(TransportError::failed(
+                &format!("sending to the network printer {address}"),
+                e,
+            )),
             Err(_) => Err(TransportError::Failed(format!(
                 "the network printer {address} did not take the job within {} seconds",
                 TIMEOUT.as_secs()
@@ -59,7 +65,10 @@ mod tests {
             got
         });
         let payload: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
-        let delivery = Network::new(address).send(&payload, &Bitmap::blank(8, 1)).await.unwrap();
+        let delivery = Network::new(address)
+            .send(&payload, &Bitmap::blank(8, 1))
+            .await
+            .unwrap();
         assert_eq!(delivery, Delivery::Sent);
         assert_eq!(reader.await.unwrap(), payload);
     }
@@ -67,14 +76,25 @@ mod tests {
     #[tokio::test]
     async fn a_refused_connection_names_the_address() {
         // Bind then drop: the port is free and nothing listens on it.
-        let address = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
-        let err = Network::new(address.clone()).send(b"x", &Bitmap::blank(8, 1)).await.unwrap_err();
+        let address = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let err = Network::new(address.clone())
+            .send(b"x", &Bitmap::blank(8, 1))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains(&address), "{err}");
     }
 
     #[tokio::test]
     async fn an_address_without_a_port_is_refused_before_connecting() {
-        let err = Network::new("printer.local".into()).send(b"x", &Bitmap::blank(8, 1)).await.unwrap_err();
+        let err = Network::new("printer.local".into())
+            .send(b"x", &Bitmap::blank(8, 1))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("host:port"), "{err}");
     }
 }

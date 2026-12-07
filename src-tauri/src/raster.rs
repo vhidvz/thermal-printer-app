@@ -48,7 +48,12 @@ impl Bitmap {
     /// A white bitmap of the given size.
     pub fn blank(width: u32, height: u32) -> Self {
         let bytes_per_row = width.div_ceil(8);
-        Bitmap { width, height, bytes_per_row, data: vec![0; (bytes_per_row * height) as usize] }
+        Bitmap {
+            width,
+            height,
+            bytes_per_row,
+            data: vec![0; (bytes_per_row * height) as usize],
+        }
     }
 
     /// Whether the dot at (`x`, `y`) prints black.
@@ -73,7 +78,8 @@ impl Bitmap {
             image::Luma([if self.get(x, y) { 0 } else { 255 }])
         });
         let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).expect("encoding a greyscale PNG in memory cannot fail");
+        img.write_to(&mut out, image::ImageFormat::Png)
+            .expect("encoding a greyscale PNG in memory cannot fail");
         out.into_inner()
     }
 }
@@ -84,7 +90,12 @@ impl Bitmap {
 /// scaled down keeping its aspect ratio; a narrower one keeps its size and is centred on the paper.
 /// `threshold` is the grey level below which a dot prints black (`Text`), and the decision point
 /// of the error diffusion (`Photo`).
-pub fn rasterize(png: &[u8], width_dots: u32, mode: Mode, threshold: u8) -> Result<Bitmap, RasterError> {
+pub fn rasterize(
+    png: &[u8],
+    width_dots: u32,
+    mode: Mode,
+    threshold: u8,
+) -> Result<Bitmap, RasterError> {
     if !(8..=2048).contains(&width_dots) {
         return Err(RasterError::Width(width_dots));
     }
@@ -98,13 +109,19 @@ pub fn rasterize(png: &[u8], width_dots: u32, mode: Mode, threshold: u8) -> Resu
     let grey = on_white(&decoded);
     let grey = if grey.width() > width_dots {
         // Rounded, never floored: a 1152 × 201 image scaled by half is 101 rows, not 100.
-        let height = ((u64::from(grey.height()) * u64::from(width_dots) + u64::from(grey.width()) / 2)
+        let height = ((u64::from(grey.height()) * u64::from(width_dots)
+            + u64::from(grey.width()) / 2)
             / u64::from(grey.width()))
         .max(1) as u32;
         if height > MAX_HEIGHT {
             return Err(RasterError::TooTall(height));
         }
-        image::imageops::resize(&grey, width_dots, height, image::imageops::FilterType::Triangle)
+        image::imageops::resize(
+            &grey,
+            width_dots,
+            height,
+            image::imageops::FilterType::Triangle,
+        )
     } else {
         grey
     };
@@ -204,7 +221,10 @@ pub(crate) mod tests {
     #[test]
     fn centres_a_narrower_image_on_the_paper() {
         let bitmap = rasterize(&solid(100, 2, [0, 0, 0, 255]), 384, Mode::Text, 160).unwrap();
-        assert_eq!((bitmap.width, bitmap.height, bitmap.bytes_per_row), (384, 2, 48));
+        assert_eq!(
+            (bitmap.width, bitmap.height, bitmap.bytes_per_row),
+            (384, 2, 48)
+        );
         // (384 - 100) / 2 = 142 white dots on the left, then 100 black ones.
         assert!(!bitmap.get(141, 0));
         assert!(bitmap.get(142, 0));
@@ -239,18 +259,30 @@ pub(crate) mod tests {
 
     #[test]
     fn refuses_a_height_above_the_limit() {
-        let err = rasterize(&solid(8, MAX_HEIGHT + 1, [255, 255, 255, 255]), 8, Mode::Text, 160).unwrap_err();
+        let err = rasterize(
+            &solid(8, MAX_HEIGHT + 1, [255, 255, 255, 255]),
+            8,
+            Mode::Text,
+            160,
+        )
+        .unwrap_err();
         assert_eq!(err, RasterError::TooTall(MAX_HEIGHT + 1));
     }
 
     #[test]
     fn refuses_bytes_that_are_not_an_image() {
-        assert!(matches!(rasterize(b"not a png", 384, Mode::Text, 160), Err(RasterError::Decode(_))));
+        assert!(matches!(
+            rasterize(b"not a png", 384, Mode::Text, 160),
+            Err(RasterError::Decode(_))
+        ));
     }
 
     #[test]
     fn refuses_a_width_out_of_range() {
-        assert_eq!(rasterize(&solid(8, 1, [0, 0, 0, 255]), 4, Mode::Text, 160).unwrap_err(), RasterError::Width(4));
+        assert_eq!(
+            rasterize(&solid(8, 1, [0, 0, 0, 255]), 4, Mode::Text, 160).unwrap_err(),
+            RasterError::Width(4)
+        );
     }
 
     #[test]

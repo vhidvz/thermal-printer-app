@@ -54,10 +54,25 @@ pub enum TransportKind {
     CupsRaw,
     /// A device file such as `/dev/usb/lp0`.
     Device,
+    /// A serial port such as `COM3` or `/dev/ttyUSB0`.
+    Serial,
     /// A network printer's raw port, usually 9100.
     Network,
     /// A folder: the bytes and a preview image, no printer.
     Sandbox,
+}
+
+/// How a serial connection paces its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlowControl {
+    /// No handshaking: a printer without a large buffer can lose bytes on a long receipt.
+    None,
+    /// Software flow control (`XON`/`XOFF`), what most ESC/POS serial printers understand.
+    #[default]
+    XonXoff,
+    /// Hardware flow control (`RTS`/`CTS`).
+    RtsCts,
 }
 
 /// The printer a job goes to. `name` is the Windows printer or CUPS queue name, the device path,
@@ -68,6 +83,12 @@ pub struct PrinterTarget {
     pub name: String,
     /// The printable width in dots: 384 for 58 mm paper, 576 for 80 mm.
     pub width_dots: u32,
+    /// A serial connection's speed; 9600 when unset.
+    #[serde(default)]
+    pub baud: Option<u32>,
+    /// A serial connection's handshaking.
+    #[serde(default)]
+    pub flow: FlowControl,
 }
 
 /// A printer found on this machine.
@@ -87,21 +108,32 @@ pub trait Transport: Send + Sync {
 
 /// The transport for `target`. `sandbox_dir` is used only when the target is the sandbox and names
 /// no folder of its own.
-pub fn open(target: &PrinterTarget, sandbox_dir: &Path) -> Result<Box<dyn Transport>, TransportError> {
+pub fn open(
+    target: &PrinterTarget,
+    sandbox_dir: &Path,
+) -> Result<Box<dyn Transport>, TransportError> {
     match target.kind {
         TransportKind::Sandbox => {
-            let dir = if target.name.trim().is_empty() { sandbox_dir.to_path_buf() } else { PathBuf::from(&target.name) };
+            let dir = if target.name.trim().is_empty() {
+                sandbox_dir.to_path_buf()
+            } else {
+                PathBuf::from(&target.name)
+            };
             Ok(Box::new(Sandbox::new(dir)))
         }
         TransportKind::Network => Ok(Box::new(Network::new(target.name.clone()))),
         TransportKind::Device => Ok(Box::new(Device::new(PathBuf::from(&target.name)))),
+        // Task 6 replaces this with the real transport.
+        TransportKind::Serial => Err(TransportError::Failed(
+            "serial printing is not available in this build yet".to_string(),
+        )),
         TransportKind::CupsRaw => Ok(Box::new(Cups::new(target.name.clone()))),
         #[cfg(windows)]
         TransportKind::WindowsSpooler => Ok(Box::new(windows::Spooler::new(target.name.clone()))),
         #[cfg(not(windows))]
-        TransportKind::WindowsSpooler => {
-            Err(TransportError::Failed("the Windows spooler exists only on Windows".to_string()))
-        }
+        TransportKind::WindowsSpooler => Err(TransportError::Failed(
+            "the Windows spooler exists only on Windows".to_string(),
+        )),
     }
 }
 

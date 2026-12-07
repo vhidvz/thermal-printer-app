@@ -15,7 +15,8 @@ use tauri::{AppHandle, Manager, WindowEvent};
 
 /// Logs to stderr at `info` unless `RUST_LOG` says otherwise.
 pub fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
@@ -50,7 +51,12 @@ mod tests {
         let state = super::state::build(&dir.path().join("settings.json"));
         state.settings.write().unwrap().port = port;
         super::serve_or_record(state.clone()).await;
-        let problem = state.problem.read().unwrap().clone().expect("a problem is recorded");
+        let problem = state
+            .problem
+            .read()
+            .unwrap()
+            .clone()
+            .expect("a problem is recorded");
         assert!(problem.contains(&format!("127.0.0.1:{port}")), "{problem}");
     }
 }
@@ -58,7 +64,10 @@ mod tests {
 /// The console reaches the API at this address.
 #[tauri::command]
 fn api_base(state: tauri::State<'_, Shared>) -> String {
-    format!("http://127.0.0.1:{}", state.settings.read().expect("settings lock").port)
+    format!(
+        "http://127.0.0.1:{}",
+        state.settings.read().expect("settings lock").port
+    )
 }
 
 fn show_console(app: &AppHandle) {
@@ -72,14 +81,22 @@ fn show_console(app: &AppHandle) {
 /// The tray's test page goes to every printer, so a shop with two can see which is which.
 fn print_test_page(state: Shared) {
     tauri::async_runtime::spawn(async move {
-        let printers = state.settings.read().expect("settings lock").printers.clone();
+        let printers = state
+            .settings
+            .read()
+            .expect("settings lock")
+            .printers
+            .clone();
         if printers.is_empty() {
             tracing::warn!("test page asked for with no printer chosen");
         }
         for printer in printers {
             match escpos::test_page(printer.target.width_dots) {
                 Ok(page) => {
-                    let record = state.jobs.submit_bitmap(&printer.target, page, Default::default(), None).await;
+                    let record = state
+                        .jobs
+                        .submit_bitmap(&printer.target, page, Default::default(), None)
+                        .await;
                     tracing::info!(printer = %printer.id, state = ?record.state, "test page");
                 }
                 Err(e) => tracing::warn!(printer = %printer.id, "test page: {e}"),
@@ -96,7 +113,9 @@ pub fn run() {
     let started_hidden = std::env::args().any(|a| a == "--hidden");
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_console(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_console(app)
+        }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -107,12 +126,22 @@ pub fn run() {
             spawn_server(state.clone());
 
             let open = MenuItem::with_id(app, "open", "Open / باز کردن", true, None::<&str>)?;
-            let test = MenuItem::with_id(app, "test", "Print test page / چاپ صفحهٔ آزمایشی", true, None::<&str>)?;
+            let test = MenuItem::with_id(
+                app,
+                "test",
+                "Print test page / چاپ صفحهٔ آزمایشی",
+                true,
+                None::<&str>,
+            )?;
             let quit = MenuItem::with_id(app, "quit", "Quit / خروج", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &test, &quit])?;
             let tray_state = state.clone();
             TrayIconBuilder::with_id("main")
-                .icon(app.default_window_icon().cloned().expect("the bundle carries an icon"))
+                .icon(
+                    app.default_window_icon()
+                        .cloned()
+                        .expect("the bundle carries an icon"),
+                )
                 .tooltip("Thermal Printer")
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {

@@ -54,7 +54,8 @@ pub struct PrintRequest {
     pub job_id: Option<String>,
 }
 
-pub type Opener = Arc<dyn Fn(&PrinterTarget) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
+pub type Opener =
+    Arc<dyn Fn(&PrinterTarget) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
 
 /// The opener every real queue uses: [`transport::open`] with the sandbox folder as its default.
 pub fn default_opener(sandbox_dir: PathBuf) -> Opener {
@@ -92,7 +93,10 @@ impl Drop for Claim {
     fn drop(&mut self) {
         let mut claims = self.shared.claims.lock().expect("claims lock");
         // The map and this guard hold two references; any more is a twin still waiting, which keeps the entry.
-        if claims.get(&self.job_id).is_some_and(|lock| Arc::strong_count(lock) <= 2) {
+        if claims
+            .get(&self.job_id)
+            .is_some_and(|lock| Arc::strong_count(lock) <= 2)
+        {
             claims.remove(&self.job_id);
         }
         self.guard.take();
@@ -111,7 +115,10 @@ impl JobQueue {
     pub fn with_window(opener: Opener, window: Duration) -> Self {
         JobQueue {
             shared: Arc::new(Shared {
-                inner: Mutex::new(Inner { log: VecDeque::with_capacity(LOG_SIZE), seen: HashMap::new() }),
+                inner: Mutex::new(Inner {
+                    log: VecDeque::with_capacity(LOG_SIZE),
+                    seen: HashMap::new(),
+                }),
                 turns: Mutex::new(HashMap::new()),
                 claims: Mutex::new(HashMap::new()),
                 opener,
@@ -126,7 +133,11 @@ impl JobQueue {
     /// The turn is taken here, in submission order (tokio's mutex is fair), and the job then runs
     /// in a task of its own: a caller that stops waiting — a closed connection, a reloaded page —
     /// can no longer leave a job half printed and unrecorded, which would let its retry print twice.
-    pub async fn submit(&self, target: &PrinterTarget, req: PrintRequest) -> Result<JobRecord, RasterError> {
+    pub async fn submit(
+        &self,
+        target: &PrinterTarget,
+        req: PrintRequest,
+    ) -> Result<JobRecord, RasterError> {
         // Answer a repeat before waiting for a turn or spending the CPU on its image.
         if let Some(record) = self.shared.repeat_of(req.job_id.as_deref()) {
             return Ok(record);
@@ -140,10 +151,13 @@ impl JobQueue {
             if let Some(record) = shared.repeat_of(req.job_id.as_deref()) {
                 return Ok(record);
             }
-            let (png, width, mode, threshold) = (req.png, target.width_dots, req.mode, req.threshold);
-            let bitmap = tokio::task::spawn_blocking(move || raster::rasterize(&png, width, mode, threshold))
-                .await
-                .map_err(|e| RasterError::Decode(format!("the image task stopped: {e}")))??;
+            let (png, width, mode, threshold) =
+                (req.png, target.width_dots, req.mode, req.threshold);
+            let bitmap = tokio::task::spawn_blocking(move || {
+                raster::rasterize(&png, width, mode, threshold)
+            })
+            .await
+            .map_err(|e| RasterError::Decode(format!("the image task stopped: {e}")))??;
             Ok(shared.print(&target, bitmap, req.options, req.job_id).await)
         })
         .await
@@ -174,7 +188,15 @@ impl JobQueue {
 
     /// The newest `limit` records, newest first.
     pub fn recent(&self, limit: usize) -> Vec<JobRecord> {
-        self.shared.inner.lock().expect("job log lock").log.iter().take(limit).cloned().collect()
+        self.shared
+            .inner
+            .lock()
+            .expect("job log lock")
+            .log
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect()
     }
 }
 
@@ -182,19 +204,38 @@ impl Shared {
     /// Waits for, then holds, the claim on `job_id`; nothing to claim for a job without one.
     async fn claim(shared: &Arc<Shared>, job_id: Option<&str>) -> Option<Claim> {
         let job_id = job_id?.to_string();
-        let lock = shared.claims.lock().expect("claims lock").entry(job_id.clone()).or_default().clone();
+        let lock = shared
+            .claims
+            .lock()
+            .expect("claims lock")
+            .entry(job_id.clone())
+            .or_default()
+            .clone();
         let guard = lock.lock_owned().await;
-        Some(Claim { shared: shared.clone(), job_id, guard: Some(guard) })
+        Some(Claim {
+            shared: shared.clone(),
+            job_id,
+            guard: Some(guard),
+        })
     }
 
     /// The turn of the physical printer `target` reaches, made on its first job.
     fn turn_of(&self, target: &PrinterTarget) -> Arc<tokio::sync::Mutex<()>> {
         let mut turns = self.turns.lock().expect("turns lock");
-        turns.entry((target.kind, target.name.clone())).or_default().clone()
+        turns
+            .entry((target.kind, target.name.clone()))
+            .or_default()
+            .clone()
     }
 
     /// Sends one job and records it. The caller holds the turn.
-    async fn print(&self, target: &PrinterTarget, bitmap: Bitmap, options: PrintOptions, job_id: Option<String>) -> JobRecord {
+    async fn print(
+        &self,
+        target: &PrinterTarget,
+        bitmap: Bitmap,
+        options: PrintOptions,
+        job_id: Option<String>,
+    ) -> JobRecord {
         let bytes = escpos::job_bytes(&bitmap, &options);
         let outcome = match (self.opener)(target) {
             Ok(transport) => transport.send(&bytes, &bitmap).await,
@@ -271,11 +312,20 @@ mod tests {
     }
 
     fn queue(fake: Arc<Fake>, window: Duration) -> JobQueue {
-        JobQueue::with_window(Arc::new(move |_| Ok(Box::new(FakeTransport(fake.clone())) as Box<dyn Transport>)), window)
+        JobQueue::with_window(
+            Arc::new(move |_| Ok(Box::new(FakeTransport(fake.clone())) as Box<dyn Transport>)),
+            window,
+        )
     }
 
     fn target() -> PrinterTarget {
-        PrinterTarget { kind: TransportKind::WindowsSpooler, name: "XP-80C".into(), width_dots: 64 }
+        PrinterTarget {
+            kind: TransportKind::WindowsSpooler,
+            name: "XP-80C".into(),
+            width_dots: 64,
+            baud: None,
+            flow: crate::transport::FlowControl::XonXoff,
+        }
     }
 
     fn request(job_id: Option<&str>) -> PrintRequest {
@@ -305,7 +355,10 @@ mod tests {
         let q = Arc::new(queue(fake.clone(), IDEMPOTENCY_WINDOW));
         // Two submits racing, as a double tap does.
         let t = target();
-        let (a, b) = tokio::join!(q.submit(&t, request(Some("sale-7"))), q.submit(&t, request(Some("sale-7"))));
+        let (a, b) = tokio::join!(
+            q.submit(&t, request(Some("sale-7"))),
+            q.submit(&t, request(Some("sale-7")))
+        );
         assert_eq!(a.unwrap().id, b.unwrap().id);
         assert_eq!(fake.sends.lock().unwrap().len(), 1);
     }
@@ -330,13 +383,21 @@ mod tests {
             let q = q.clone();
             let mut req = request(None);
             req.options.feed_lines = i;
-            tasks.push(tokio::spawn(async move { q.submit(&target(), req).await.unwrap() }));
+            tasks.push(tokio::spawn(async move {
+                q.submit(&target(), req).await.unwrap()
+            }));
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         for t in tasks {
             t.await.unwrap();
         }
-        let feeds: Vec<u8> = fake.sends.lock().unwrap().iter().map(|b| b[b.len() - 5]).collect();
+        let feeds: Vec<u8> = fake
+            .sends
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b[b.len() - 5])
+            .collect();
         assert_eq!(feeds, vec![0, 1, 2, 3, 4]);
     }
 
@@ -358,13 +419,27 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(150))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(150)))
+                    as Box<dyn Transport>,
+            )
         }));
         let t = target();
-        let cancelled = tokio::time::timeout(Duration::from_millis(40), q.submit(&t, request(Some("sale-1")))).await;
-        assert!(cancelled.is_err(), "the first request should have been cut off mid-print");
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(40),
+            q.submit(&t, request(Some("sale-1"))),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "the first request should have been cut off mid-print"
+        );
         let retry = q.submit(&t, request(Some("sale-1"))).await.unwrap();
-        assert_eq!(fake.sends.lock().unwrap().len(), 1, "the retry printed a second receipt");
+        assert_eq!(
+            fake.sends.lock().unwrap().len(),
+            1,
+            "the retry printed a second receipt"
+        );
         assert_eq!(retry.job_id.as_deref(), Some("sale-1"));
         assert_eq!(q.recent(10).len(), 1);
     }
@@ -374,16 +449,29 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = Arc::new(JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(200))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(200)))
+                    as Box<dyn Transport>,
+            )
         })));
         let counter = target();
-        let kitchen = PrinterTarget { name: "XP-58".into(), ..target() };
+        let kitchen = PrinterTarget {
+            name: "XP-58".into(),
+            ..target()
+        };
         let started = Instant::now();
-        let (a, b) = tokio::join!(q.submit(&counter, request(None)), q.submit(&kitchen, request(None)));
+        let (a, b) = tokio::join!(
+            q.submit(&counter, request(None)),
+            q.submit(&kitchen, request(None))
+        );
         a.unwrap();
         b.unwrap();
         // Each holds its own printer for 200 ms; one after the other would take at least 400 ms.
-        assert!(started.elapsed() < Duration::from_millis(380), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(380),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
@@ -392,13 +480,28 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120)))
+                    as Box<dyn Transport>,
+            )
         }));
-        let (counter, kitchen) = (target(), PrinterTarget { name: "XP-58".into(), ..target() });
-        let (a, b) =
-            tokio::join!(q.submit(&counter, request(Some("sale-2"))), q.submit(&kitchen, request(Some("sale-2"))));
+        let (counter, kitchen) = (
+            target(),
+            PrinterTarget {
+                name: "XP-58".into(),
+                ..target()
+            },
+        );
+        let (a, b) = tokio::join!(
+            q.submit(&counter, request(Some("sale-2"))),
+            q.submit(&kitchen, request(Some("sale-2")))
+        );
         assert_eq!(a.unwrap().id, b.unwrap().id);
-        assert_eq!(fake.sends.lock().unwrap().len(), 1, "the receipt printed on both printers");
+        assert_eq!(
+            fake.sends.lock().unwrap().len(),
+            1,
+            "the receipt printed on both printers"
+        );
     }
 
     #[tokio::test]
@@ -406,21 +509,31 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = Arc::new(JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120)))
+                    as Box<dyn Transport>,
+            )
         })));
         let t = target();
         let started = Instant::now();
         let (a, b) = tokio::join!(q.submit(&t, request(None)), q.submit(&t, request(None)));
         a.unwrap();
         b.unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(240), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_millis(240),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
     async fn a_tall_receipt_submitted_first_prints_first() {
         let fake = Arc::new(Fake::default());
         let q = Arc::new(queue(fake.clone(), IDEMPOTENCY_WINDOW));
-        let tall = PrintRequest { png: png(&RgbaImage::from_pixel(64, 15_000, Rgba([0, 0, 0, 255]))), ..request(None) };
+        let tall = PrintRequest {
+            png: png(&RgbaImage::from_pixel(64, 15_000, Rgba([0, 0, 0, 255]))),
+            ..request(None)
+        };
         let short = request(None);
         let (qa, qb) = (q.clone(), q.clone());
         let a = tokio::spawn(async move { qa.submit(&target(), tall).await.unwrap() });
@@ -428,7 +541,11 @@ mod tests {
         let b = tokio::spawn(async move { qb.submit(&target(), short).await.unwrap() });
         let (a, b) = (a.await.unwrap(), b.await.unwrap());
         let sends = fake.sends.lock().unwrap();
-        assert_eq!(sends[0].len(), a.bytes, "the short receipt jumped the queue");
+        assert_eq!(
+            sends[0].len(),
+            a.bytes,
+            "the short receipt jumped the queue"
+        );
         assert_eq!(sends[1].len(), b.bytes);
     }
 
@@ -436,7 +553,13 @@ mod tests {
     async fn the_log_keeps_the_newest_200_newest_first() {
         let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
         for _ in 0..(LOG_SIZE + 5) {
-            q.submit_bitmap(&target(), Bitmap::blank(64, 1), PrintOptions::default(), None).await;
+            q.submit_bitmap(
+                &target(),
+                Bitmap::blank(64, 1),
+                PrintOptions::default(),
+                None,
+            )
+            .await;
         }
         let all = q.recent(1000);
         assert_eq!(all.len(), LOG_SIZE);
@@ -446,7 +569,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_transport_error_records_failed_with_its_message() {
-        let fake = Arc::new(Fake { fail: Some("the printer is out of paper".into()), ..Fake::default() });
+        let fake = Arc::new(Fake {
+            fail: Some("the printer is out of paper".into()),
+            ..Fake::default()
+        });
         let q = queue(fake, IDEMPOTENCY_WINDOW);
         let record = q.submit(&target(), request(None)).await.unwrap();
         assert_eq!(record.state, JobState::Failed);
@@ -457,7 +583,10 @@ mod tests {
     #[tokio::test]
     async fn a_failed_job_id_may_be_retried_at_once() {
         // A failure printed nothing, so the same job_id must not be stuck on it for ten minutes.
-        let fake = Arc::new(Fake { fail: Some("offline".into()), ..Fake::default() });
+        let fake = Arc::new(Fake {
+            fail: Some("offline".into()),
+            ..Fake::default()
+        });
         let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);
         q.submit(&target(), request(Some("sale-9"))).await.unwrap();
         q.submit(&target(), request(Some("sale-9"))).await.unwrap();
@@ -469,14 +598,22 @@ mod tests {
         let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
         let mut req = request(None);
         req.png = b"nope".to_vec();
-        assert!(matches!(q.submit(&target(), req).await, Err(RasterError::Decode(_))));
+        assert!(matches!(
+            q.submit(&target(), req).await,
+            Err(RasterError::Decode(_))
+        ));
         assert!(q.recent(10).is_empty());
     }
 
     #[tokio::test]
     async fn an_unopenable_printer_is_a_failed_record() {
-        let q = JobQueue::new(Arc::new(|_| Err(TransportError::Failed("no such printer".into()))));
+        let q = JobQueue::new(Arc::new(|_| {
+            Err(TransportError::Failed("no such printer".into()))
+        }));
         let record = q.submit(&target(), request(None)).await.unwrap();
-        assert_eq!((record.state, record.error.as_deref()), (JobState::Failed, Some("no such printer")));
+        assert_eq!(
+            (record.state, record.error.as_deref()),
+            (JobState::Failed, Some("no such printer"))
+        );
     }
 }

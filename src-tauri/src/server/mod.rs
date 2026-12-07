@@ -27,6 +27,8 @@ pub struct AppState {
     pub jobs: Arc<JobQueue>,
     /// A settings file that could not be read at start, shown in the console.
     pub problem: RwLock<Option<String>>,
+    /// A settings file upgraded from an older format; shown once, then acknowledged.
+    pub migration: RwLock<Option<crate::settings::MigrationNote>>,
     pub version: &'static str,
 }
 
@@ -36,7 +38,10 @@ pub type Shared = Arc<AppState>;
 pub fn origin_allowed(origin: &str, settings: &Settings) -> bool {
     let origin = origin.trim_end_matches('/');
     CONSOLE_ORIGINS.contains(&origin)
-        || settings.allowed_origins.iter().any(|allowed| allowed.trim_end_matches('/').eq_ignore_ascii_case(origin))
+        || settings
+            .allowed_origins
+            .iter()
+            .any(|allowed| allowed.trim_end_matches('/').eq_ignore_ascii_case(origin))
 }
 
 /// Whether `origin` is the console's own. A request with no `Origin` at all comes from a local
@@ -49,7 +54,8 @@ pub fn console_origin(origin: Option<&str>) -> bool {
 /// `localhost` at the configured port. Anything else is a page that had its own name rebound to
 /// 127.0.0.1 (DNS rebinding), whose same-origin reads would carry no `Origin` at all.
 pub fn host_allowed(host: &str, port: u16) -> bool {
-    host.eq_ignore_ascii_case(&format!("127.0.0.1:{port}")) || host.eq_ignore_ascii_case(&format!("localhost:{port}"))
+    host.eq_ignore_ascii_case(&format!("127.0.0.1:{port}"))
+        || host.eq_ignore_ascii_case(&format!("localhost:{port}"))
 }
 
 /// Refuses a request for another host name, or from a web origin that may not print, before any
@@ -62,7 +68,9 @@ pub async fn origin_guard(State(state): State<Shared>, request: Request, next: N
             return refusal(
                 StatusCode::FORBIDDEN,
                 "HOST_NOT_ALLOWED",
-                format!("this bridge answers only http://127.0.0.1:{port} and http://localhost:{port}"),
+                format!(
+                    "this bridge answers only http://127.0.0.1:{port} and http://localhost:{port}"
+                ),
             );
         }
     }
@@ -86,7 +94,9 @@ pub async fn origin_guard(State(state): State<Shared>, request: Request, next: N
 fn cors(state: Shared) -> CorsLayer {
     CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
-            origin.to_str().is_ok_and(|o| origin_allowed(o, &state.settings.read().expect("settings lock")))
+            origin
+                .to_str()
+                .is_ok_and(|o| origin_allowed(o, &state.settings.read().expect("settings lock")))
         }))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
         .allow_headers(Any)
@@ -98,7 +108,10 @@ fn cors(state: Shared) -> CorsLayer {
 /// The whole API: routes, docs, the origin guard, CORS and the body limit.
 pub fn router(state: Shared) -> Router {
     routes::routes()
-        .layer(axum::middleware::from_fn_with_state(state.clone(), origin_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            origin_guard,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(cors(state.clone()))
         .with_state(state)
@@ -114,5 +127,9 @@ pub async fn serve(state: Shared) -> std::io::Result<()> {
 
 /// A refusal with a stable `code` a caller can map to its own words, and an English sentence.
 pub fn refusal(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    (status, axum::Json(serde_json::json!({ "code": code, "error": message.into() }))).into_response()
+    (
+        status,
+        axum::Json(serde_json::json!({ "code": code, "error": message.into() })),
+    )
+        .into_response()
 }
