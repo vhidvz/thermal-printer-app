@@ -120,6 +120,31 @@ pub struct MigrationNote {
     pub backup: Option<String>,
 }
 
+/// A settings backup: the file a shop can keep and restore on another machine. Never the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backup {
+    pub schema_version: u32,
+    pub app_version: String,
+    pub created: DateTime<Utc>,
+    pub settings: Settings,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreError {
+    #[error("this backup was written by a newer version (schema {0})")]
+    FutureSchema(u32),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// What a reset keeps: the print settings only, or every setting including printers and sites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ResetScope {
+    PrintDefaults,
+    All,
+}
+
 /// The origins allowed to print when nothing has been configured: Landau and its dev server.
 pub const DEFAULT_ORIGINS: [&str; 3] = [
     "https://landau.ir",
@@ -283,6 +308,25 @@ impl Settings {
             },
             install: self.install,
         }
+    }
+
+    /// The settings after a reset: print defaults alone, or every setting including printers and
+    /// sites. Never the password or the menu-install state, which have their own controls.
+    pub fn reset(&self, scope: ResetScope) -> Settings {
+        let defaults = Settings::default();
+        let mut next = self.clone();
+        next.mode = defaults.mode;
+        next.threshold = defaults.threshold;
+        next.cut = defaults.cut;
+        next.feed_lines = defaults.feed_lines;
+        next.port = defaults.port;
+        next.appearance = defaults.appearance;
+        if scope == ResetScope::All {
+            next.printers = Vec::new();
+            next.default_printer = None;
+            next.allowed_origins = Vec::new();
+        }
+        next
     }
 
     /// The printer a print goes to: the one named, else the default, else the first.
@@ -472,6 +516,36 @@ impl SettingsStore {
         self.save(settings)
     }
 
+    /// The bytes of a settings backup: this machine's configuration, never its password.
+    pub fn backup(&self, settings: &Settings, app_version: &str) -> Result<Vec<u8>, SettingsError> {
+        let mut copy = settings.clone();
+        copy.auth = None;
+        let backup = Backup {
+            schema_version: SCHEMA_VERSION,
+            app_version: app_version.to_string(),
+            created: Utc::now(),
+            settings: copy,
+        };
+        serde_json::to_vec_pretty(&backup).map_err(|e| SettingsError::Invalid(e.to_string()))
+    }
+
+    /// Applies a backup, keeping this machine's password and menu-install state; writes before it answers.
+    pub fn restore(&self, bytes: &[u8], current: &Settings) -> Result<Settings, RestoreError> {
+        let backup: Backup =
+            serde_json::from_slice(bytes).map_err(|e| RestoreError::Invalid(e.to_string()))?;
+        if backup.schema_version > SCHEMA_VERSION {
+            return Err(RestoreError::FutureSchema(backup.schema_version));
+        }
+        let mut next = backup.settings.migrated();
+        next.auth = current.auth.clone();
+        next.install = current.install;
+        next.validate()
+            .map_err(|e| RestoreError::Invalid(e.to_string()))?;
+        self.save(&next)
+            .map_err(|e| RestoreError::Invalid(e.to_string()))?;
+        Ok(next)
+    }
+
     /// Validates, then writes through a temporary file and a rename, so a crash never leaves half
     /// a file behind. A parseable previous file is kept as `settings.json.bak`.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
@@ -627,6 +701,98 @@ mod tests {
         assert!(loaded.problem.is_none());
         assert!(loaded.migration.is_none());
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[test]
+    fn backup_never_contains_the_password_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut settings = Settings::default();
+        settings.auth = Some(Auth {
+            hash: "$argon2id$sentinel".into(),
+            idle_minutes: 15,
+        });
+        let bytes = store.backup(&settings, "1.0.0").unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(!text.contains("sentinel"), "{text}");
+        let parsed: Backup = serde_json::from_slice(&bytes).unwrap();
+        assert!(parsed.settings.auth.is_none());
+        assert_eq!(parsed.app_version, "1.0.0");
+    }
+
+    #[test]
+    fn restore_keeps_the_current_password_and_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut exported = Settings::default();
+        exported.port = 15000;
+        exported.install.menu_entry = true;
+        let bytes = store.backup(&exported, "1.0.0").unwrap();
+
+        let mut current = Settings::default();
+        current.auth = Some(Auth {
+            hash: "$argon2id$current".into(),
+            idle_minutes: 20,
+        });
+        current.install.menu_entry = false;
+        let restored = store.restore(&bytes, &current).unwrap();
+        assert_eq!(restored.port, 15000);
+        assert_eq!(restored.auth.unwrap().hash, "$argon2id$current");
+        assert!(!restored.install.menu_entry);
+        assert_eq!(store.load().settings.port, 15000);
+    }
+
+    #[test]
+    fn reset_to_print_defaults_keeps_printers_origins_and_password() {
+        let mut settings = Settings::default();
+        settings.printers = vec![named("counter", "XP-80C")];
+        settings.default_printer = Some("counter".into());
+        settings.allowed_origins = vec!["https://shop.example".into()];
+        settings.auth = Some(Auth {
+            hash: "$argon2id$current".into(),
+            idle_minutes: 15,
+        });
+        settings.port = 15000;
+        settings.threshold = 90;
+        settings.language = "en".into();
+
+        let reset = settings.reset(ResetScope::PrintDefaults);
+        assert_eq!(reset.port, DEFAULT_PORT);
+        assert_eq!(reset.threshold, 160);
+        assert_eq!(reset.printers, settings.printers);
+        assert_eq!(reset.allowed_origins, settings.allowed_origins);
+        assert!(reset.auth.is_some());
+        assert_eq!(reset.language, "en");
+    }
+
+    #[test]
+    fn reset_all_clears_printers_and_origins_but_keeps_password() {
+        let mut settings = Settings::default();
+        settings.printers = vec![named("counter", "XP-80C")];
+        settings.default_printer = Some("counter".into());
+        settings.allowed_origins = vec!["https://shop.example".into()];
+        settings.auth = Some(Auth {
+            hash: "$argon2id$current".into(),
+            idle_minutes: 15,
+        });
+
+        let reset = settings.reset(ResetScope::All);
+        assert!(reset.printers.is_empty());
+        assert!(reset.allowed_origins.is_empty());
+        assert_eq!(reset.default_printer, None);
+        assert!(reset.auth.is_some());
+    }
+
+    #[test]
+    fn a_backup_from_a_future_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let bytes = br#"{ "schema_version": 2, "app_version": "9.0.0", "created": "2026-01-01T00:00:00Z", "settings": {} }"#;
+        let current = Settings::default();
+        assert!(matches!(
+            store.restore(bytes, &current),
+            Err(RestoreError::FutureSchema(2))
+        ));
     }
 
     #[test]
