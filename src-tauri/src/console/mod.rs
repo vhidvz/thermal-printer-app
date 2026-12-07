@@ -4,4 +4,5 @@
 //! when the HTTP API is exactly what failed. The print API stays on HTTP; these commands do not.
 
 pub mod auth;
+pub mod diagnostics;
 pub mod settings;

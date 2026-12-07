@@ -20,7 +20,6 @@ use thermal_printer_app_lib::{init_tracing, server, settings::SettingsStore, sta
 
 #[tokio::main]
 async fn main() {
-    init_tracing();
     let args: Vec<String> = std::env::args().collect();
     let path = args
         .iter()
@@ -28,6 +27,7 @@ async fn main() {
         .and_then(|i| args.get(i + 1))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(SettingsStore::default_path);
+    let _log = init_tracing(path.parent().unwrap_or_else(|| std::path::Path::new(".")));
     let state = state::build(&path);
     tracing::info!("settings: {}", path.display());
     if let Err(e) = server::serve(state).await {

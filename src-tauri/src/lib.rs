@@ -3,8 +3,10 @@
 pub mod auth;
 pub mod connections;
 pub mod console;
+pub mod diagnostics;
 pub mod escpos;
 pub mod jobs;
+pub mod logging;
 pub mod raster;
 pub mod server;
 pub mod settings;
@@ -17,11 +19,11 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WindowEvent};
 
-/// Logs to stderr at `info` unless `RUST_LOG` says otherwise.
-pub fn init_tracing() {
-    let filter =
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+/// Logs to stderr and to a daily file beside the settings, unless `RUST_LOG` says otherwise.
+pub fn init_tracing(
+    config_dir: &std::path::Path,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    crate::logging::init(config_dir)
 }
 
 /// Serves the API; a failure to listen becomes the problem the console shows, never only a log line.
@@ -120,8 +122,13 @@ fn print_test_page(state: Shared) {
 
 /// Runs the desktop app: the API, the tray, and the console window (hidden when started at login).
 pub fn run() {
-    init_tracing();
-    let state = state::build(&settings::SettingsStore::default_path());
+    let settings_path = settings::SettingsStore::default_path();
+    let _log = init_tracing(
+        settings_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(".")),
+    );
+    let state = state::build(&settings_path);
     let first_run = !state.store.path().exists();
     let started_hidden = std::env::args().any(|a| a == "--hidden");
 
@@ -151,6 +158,7 @@ pub fn run() {
             console::auth::auth_lock,
             console::auth::auth_set_password,
             console::auth::auth_remove_password,
+            console::diagnostics::diagnostics_export,
         ])
         .setup(move |app| {
             spawn_server(state.clone());

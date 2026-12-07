@@ -137,6 +137,7 @@ pub struct Jobs {
         check_printer,
         jobs,
         clear_jobs,
+        diagnostics,
         read_settings,
         write_settings
     ),
@@ -178,6 +179,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/print", post(print))
         .route("/api/v1/test", post(test_page))
         .route("/api/v1/jobs", get(jobs).delete(clear_jobs))
+        .route("/api/v1/diagnostics", get(diagnostics))
         .route("/api/v1/settings", get(read_settings).put(write_settings))
         .merge(
             utoipa_swagger_ui::SwaggerUi::new("/api/docs")
@@ -420,6 +422,23 @@ pub async fn jobs(State(state): State<Shared>, Query(q): Query<JobsQuery>) -> Js
             .jobs
             .recent(q.limit.unwrap_or(50).min(crate::jobs::LOG_SIZE)),
     })
+}
+
+/// The support bundle; console only, and only while unlocked.
+#[utoipa::path(get, path = "/api/v1/diagnostics", responses((status = 200), (status = 403), (status = 423)))]
+pub async fn diagnostics(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !from_console(&headers) {
+        return console_only();
+    }
+    if let Err(e) = crate::auth::require_unlocked(&state) {
+        return refusal(StatusCode::LOCKED, "LOCKED", e);
+    }
+    Json(crate::diagnostics::collect(
+        &state,
+        state.version,
+        crate::diagnostics::package_label(),
+    ))
+    .into_response()
 }
 
 /// Empties the job history; console only, and only while unlocked.
