@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed print no longer blocks a retry with the same job id. @vhidvz
 - An interrupted job is visible as failed after a restart instead of vanishing. @vhidvz
 - Autostart follows the installed copy and the switch, every start. @vhidvz
+- A reset or restore that changes the port moves the listener with it, so the API keeps answering. @vhidvz
+- The update dialog is reachable again, with its notes, progress and failure branch. @vhidvz
+- A connection check waits for the printer's current job instead of writing into its raster. @vhidvz
 
 ## [0.1.0] - 2026-12-01
 
