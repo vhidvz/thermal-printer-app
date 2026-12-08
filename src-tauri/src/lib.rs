@@ -46,6 +46,13 @@ pub fn spawn_server(state: Shared) {
     tauri::async_runtime::spawn(serve_or_record(state));
 }
 
+/// Whether the OS actually starts this app at login, for the settings switch.
+#[tauri::command]
+fn autostart_enabled(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
 /// Why the API is not answering, for the console — which cannot ask the API that failed to start.
 #[tauri::command]
 fn startup_problem(state: tauri::State<'_, Shared>) -> Option<String> {
@@ -131,7 +138,6 @@ pub fn run() {
             .unwrap_or_else(|| std::path::Path::new(".")),
     );
     let state = state::build(&settings_path);
-    let first_run = !state.store.path().exists();
     let started_hidden = std::env::args().any(|a| a == "--hidden");
 
     tauri::Builder::default()
@@ -147,6 +153,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api_base,
             startup_problem,
+            autostart_enabled,
             console::settings::console_settings_get,
             console::settings::console_settings_put,
             console::settings::console_migration,
@@ -221,10 +228,19 @@ pub fn run() {
 
             // The first run turns login start on, as the default setting says; afterwards the
             // console's switch owns it.
-            if first_run && state.settings.read().expect("settings lock").autostart {
+            // Every start applies the preference: this is what re-points autostart at the installed
+            // copy after the menu entry is used, and what stops it when the switch is off.
+            {
                 use tauri_plugin_autostart::ManagerExt;
-                if let Err(e) = app.autolaunch().enable() {
-                    tracing::warn!("could not turn on start at login: {e}");
+                let autostart = state.settings.read().expect("settings lock").autostart;
+                let manager = app.autolaunch();
+                let applied = if autostart {
+                    manager.enable()
+                } else {
+                    manager.disable()
+                };
+                if let Err(e) = applied {
+                    tracing::warn!("could not apply start at login: {e}");
                 }
             }
             Ok(())
