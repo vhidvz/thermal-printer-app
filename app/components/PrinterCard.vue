@@ -8,7 +8,7 @@
           <span aria-hidden="true">·</span>
           <span>{{ t(printer.kind) }}</span>
           <span aria-hidden="true">·</span>
-          <span class="tabular">{{ printer.width_dots }} {{ t('width').toLowerCase() }}</span>
+          <span class="tabular">{{ printer.width_dots }} {{ t('dots') }}</span>
         </p>
       </div>
       <StatusPill
