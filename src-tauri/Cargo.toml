@@ -1,6 +1,6 @@
 [package]
 name = "thermal-printer-app"
-version = "1.0.1"
+version = "1.0.2"
 description = "Thermal Printer — a desktop bridge that prints a web page's receipt image on a thermal printer over a local REST API"
 authors = ["Vahid V. <vhid.vz@gmail.com>"]
 edition = "2021"
@@ -20,6 +20,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 
 serde = { version = "1", features = ["derive"] }
+semver = "1"
 argon2 = "0.5"
 serialport = "4"
 tracing-appender = "0.2"

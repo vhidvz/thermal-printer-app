@@ -23,12 +23,16 @@ pub fn install_status() -> Result<MenuInstall, String> {
 }
 
 #[tauri::command]
-pub fn install_apply(state: State<'_, Shared>) -> Result<MenuInstall, String> {
+pub fn install_apply(
+    app: tauri::AppHandle,
+    state: State<'_, Shared>,
+) -> Result<MenuInstall, String> {
     crate::auth::require_unlocked(state.inner())?;
     install::guard(package())?;
     let image = std::env::var("APPIMAGE")
         .map_err(|_| "this copy is not running from an AppImage".to_string())?;
-    install::apply(&home()?, Path::new(&image))
+    let version = app.package_info().version.clone();
+    install::apply(&home()?, Path::new(&image), &version)
 }
 
 #[tauri::command]

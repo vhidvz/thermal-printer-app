@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+### Added
+
+- A newer AppImage you run installs itself over the installed copy, keeping `.previous`; no second download. @vhidvz
+
+### Fixed
+
+- A reset connection is no longer one silent check per six hours: three bounded tries, and Settings shows the failure. @vhidvz
+- The tray's Check for updates reaches the console and asks even when the automatic check is off. @vhidvz
+- A running older window says once that a newer copy replaced the installed app, and how to switch. @vhidvz
+
 ## [1.0.1] - 2026-12-08
 
 ### Changed
@@ -66,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
 - The console lists every printer with its own test buttons and sets the default. @vhidvz
 
-[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.1...HEAD
+[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/vhidvz/thermal-printer-app/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/vhidvz/thermal-printer-app/releases/tag/v0.1.0

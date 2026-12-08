@@ -80,6 +80,8 @@ const en = {
   updateAvailable: 'A new version is ready',
   installUpdate: 'Update now',
   checkNow: 'Check now',
+  installedUpdated: 'The installed copy now holds',
+  switchToIt: 'quit it from the tray, then open it again',
   printersLede: 'Each printer has a name a page asks for, its own queue and its own paper width.',
   inUse: 'Printers in use',
   find: 'Find printers',

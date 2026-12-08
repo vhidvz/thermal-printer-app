@@ -33,7 +33,8 @@ Download the file for your system from the
 - **Windows:** run the NSIS installer. It installs per user, starts at login and waits in the tray.
 - **Linux, AppImage (recommended):** make it executable and open it, then **Settings → Add to the
   applications menu**. From then on launch *Thermal Printer* from the menu; autostart follows that
-  copy.
+  copy. A newer AppImage you download later installs itself over that copy as soon as you run it,
+  so a new version never has to be installed twice.
 - **Linux, deb/rpm:** install with the package manager; it writes the menu entry itself. Updates for
   these builds come from the package manager, not from inside the app.
 
@@ -119,6 +120,16 @@ Updates are signed, come from GitHub, and are installed from **Settings → Upda
 for the current receipt to finish, keeps the previous AppImage beside the file (`.previous`), installs
 and restarts. If the new version will not start, launch the `.previous` copy and reinstall. A `.deb`
 or `.rpm` install updates through the package manager; the app only announces the version.
+
+The AppImage can also be updated by hand, which needs no second copy of the file: download the new
+release and run it. If it is newer than the copy in `~/.local/bin`, it replaces that copy (keeping
+the old one as `.previous`) and rewrites the menu entry, so the next launch from the menu is the new
+version; a running older window says so once — quit it from the tray menu and open the app again,
+since closing its window only hides it. An older download is left alone once the installed version
+is recorded beside the copy, which every normal launch does, so re-running last month's file does not
+downgrade the app. A check that fails on a reset connection is tried again a few times before the
+console reports it, and **Check now** (and the tray's *Check for updates*) asks even when the
+automatic check is off.
 
 ## Headless
 

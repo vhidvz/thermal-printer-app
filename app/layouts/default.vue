@@ -98,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import type { Health } from '~/composables/useApi'
+import { inTauri, type Health } from '~/composables/useApi'
 
 const route = useRoute()
 const { t } = useT()
@@ -192,6 +192,20 @@ let timer: ReturnType<typeof setInterval> | undefined
 let idleTimer: ReturnType<typeof setInterval> | undefined
 let firstCheck: ReturnType<typeof setTimeout> | undefined
 let updateTimer: ReturnType<typeof setInterval> | undefined
+let stopUpdateEvents: (() => void) | undefined
+let stopInstallEvents: (() => void) | undefined
+
+/**
+ * A newer copy that was launched has already replaced the installed AppImage, while this window is
+ * still the build it replaced. Say so, so the update is visible without a second download.
+ */
+async function watchInstallUpdated() {
+  if (!inTauri()) return () => {}
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<string>('install://updated', (event) => {
+    toast('info', `${t('installedUpdated')} v${event.payload} · ${t('switchToIt')}`)
+  })
+}
 
 onMounted(async () => {
   await shell.refreshShell()
@@ -203,6 +217,8 @@ onMounted(async () => {
   ACTIVITY_EVENTS.forEach((event) => window.addEventListener(event, noteActivity, { passive: true }))
   firstCheck = setTimeout(() => updates.check(false), 10_000)
   updateTimer = setInterval(() => updates.check(false), 6 * 60 * 60 * 1000)
+  stopUpdateEvents = await updates.watchAvailable()
+  stopInstallEvents = await watchInstallUpdated()
 })
 
 onBeforeUnmount(() => {
@@ -210,6 +226,8 @@ onBeforeUnmount(() => {
   clearInterval(idleTimer)
   clearTimeout(firstCheck)
   clearInterval(updateTimer)
+  stopUpdateEvents?.()
+  stopInstallEvents?.()
   ACTIVITY_EVENTS.forEach((event) => window.removeEventListener(event, noteActivity))
 })
 </script>

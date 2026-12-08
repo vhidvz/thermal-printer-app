@@ -2,6 +2,7 @@
 //! those files. A `.deb`/`.rpm` install needs none of this; the package does it.
 
 use crate::update::PackageKind;
+use semver::Version;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -18,6 +19,31 @@ pub fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
         home.join(".local/share/applications/io.vhidvz.thermalprinter.desktop"),
         home.join(".local/share/icons/hicolor/128x128/apps/io.vhidvz.thermalprinter.png"),
     )
+}
+
+/// The version the installed copy holds, recorded beside it when this app wrote that copy.
+/// A copy installed by hand has no record, and its age decides instead.
+pub fn version_path(home: &Path) -> PathBuf {
+    let (image, _, _) = paths(home);
+    image.with_extension("AppImage.version")
+}
+
+pub fn installed_version(home: &Path) -> Option<Version> {
+    let text = std::fs::read_to_string(version_path(home)).ok()?;
+    Version::parse(text.trim()).ok()
+}
+
+/// Writes the record through a staging file: a half-written record would read as "no record",
+/// which falls back to the file's age and is the weaker answer.
+fn note_version(home: &Path, version: &Version) {
+    let path = version_path(home);
+    let staging = PathBuf::from(format!("{}.new", path.display()));
+    let written = std::fs::write(&staging, format!("{version}\n"))
+        .and_then(|()| std::fs::rename(&staging, &path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&staging);
+        tracing::warn!("the installed version could not be recorded: {e}");
+    }
 }
 
 pub fn desktop_entry(image: &Path) -> String {
@@ -48,8 +74,9 @@ pub fn guard(kind: PackageKind) -> Result<(), String> {
     }
 }
 
-/// Copies the running AppImage to a stable path, writes the launcher and the icon.
-pub fn apply(home: &Path, running_image: &Path) -> Result<MenuInstall, String> {
+/// Copies the running AppImage to a stable path, writes the launcher and the icon, and records
+/// the version it wrote, so a later download can tell whether it is newer.
+pub fn apply(home: &Path, running_image: &Path, version: &Version) -> Result<MenuInstall, String> {
     let (image, desktop, icon) = paths(home);
     for path in [&image, &desktop, &icon] {
         if let Some(parent) = path.parent() {
@@ -83,7 +110,98 @@ pub fn apply(home: &Path, running_image: &Path) -> Result<MenuInstall, String> {
         .map_err(|e| format!("{}: {e}", desktop.display()))?;
     std::fs::write(&icon, include_bytes!("../../icons/128x128.png"))
         .map_err(|e| format!("{}: {e}", icon.display()))?;
+    note_version(home, version);
     Ok(status(home))
+}
+
+/// What `adopt` did with a copy that was started from outside the installed path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Adoption {
+    /// The installed copy already is this build, no copy exists, or this one is not newer.
+    None,
+    /// The installed copy now holds this build; `from` is what it replaced, when that is known.
+    Updated { from: Option<Version>, to: Version },
+}
+
+/// A person who downloads an AppImage and runs it expects that copy to become the one the app
+/// starts from; otherwise the download is a window that opens once and never comes back. When the
+/// installed copy is older, replace it in place — the download is already here, and a second
+/// download of the same file is exactly what nobody wants.
+///
+/// The running old process keeps the file it mapped, so replacing the file under it is safe; the
+/// previous image is kept beside the new one.
+pub fn adopt(home: &Path, running_image: &Path, running: &Version) -> Result<Adoption, String> {
+    let (image, _, _) = paths(home);
+    if !image.exists() {
+        // Nothing is installed yet; there is nothing to keep in step with.
+        return Ok(Adoption::None);
+    }
+    let same_copy = std::fs::canonicalize(running_image)
+        .ok()
+        .zip(std::fs::canonicalize(&image).ok())
+        .is_some_and(|(running, installed)| running == installed);
+    if same_copy {
+        // The installed file is this build — true after an in-app update, and true of an install
+        // made before versions were recorded. Record it here, so the next download is compared
+        // against the version that is actually installed instead of the file's age.
+        note_version(home, running);
+        return Ok(Adoption::None);
+    }
+    let installed = installed_version(home);
+    let newer = match &installed {
+        // A recorded version decides. A build older than the installed one is left alone: a
+        // person re-running last month's download must not downgrade the app.
+        Some(version) => running > version,
+        // An install made before versions were recorded has no marker. A normal download is
+        // newer on disk than the copy it was installed from, so the file's own age decides.
+        None => not_older_than(running_image, &image),
+    };
+    if !newer {
+        return Ok(Adoption::None);
+    }
+
+    let previous = crate::update::previous_path(&image);
+    if let Err(e) = std::fs::copy(&image, &previous) {
+        tracing::warn!("the installed copy could not be kept: {e}");
+    }
+    // Write through a staging file and rename it into place: an interrupted copy must never be
+    // the installed AppImage, and the rename is what swaps the two files atomically. The staging
+    // name carries the process id, so two copies started at once — a double click — never write
+    // into each other's file.
+    let staging = image.with_extension(format!("AppImage.{}.new", std::process::id()));
+    std::fs::copy(running_image, &staging).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        format!("{}: {e}", staging.display())
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(format!("{}: {e}", staging.display()));
+        }
+    }
+    std::fs::rename(&staging, &image).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        format!("{}: {e}", image.display())
+    })?;
+    note_version(home, running);
+    refresh(home);
+    Ok(Adoption::Updated {
+        from: installed,
+        to: running.clone(),
+    })
+}
+
+/// Whether `running` was written at least as recently as `installed` — the fallback order for an
+/// install that carries no recorded version.
+fn not_older_than(running: &Path, installed: &Path) -> bool {
+    let written = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    match (written(running), written(installed)) {
+        (Some(running), Some(installed)) => running >= installed,
+        // Without a timestamp to compare, the copy the person chose to run wins.
+        _ => true,
+    }
 }
 
 /// Rewrites an already-installed launcher, so an upgrade picks up a changed entry and icon
@@ -100,10 +218,10 @@ pub fn refresh(home: &Path) {
     let _ = std::fs::write(&icon, include_bytes!("../../icons/128x128.png"));
 }
 
-/// Deletes exactly the copy, the launcher and the icon.
+/// Deletes exactly the copy, the launcher, the icon and the recorded version.
 pub fn remove(home: &Path) -> Result<MenuInstall, String> {
     let (image, desktop, icon) = paths(home);
-    for path in [image, desktop, icon] {
+    for path in [image, desktop, icon, version_path(home)] {
         if path.exists() {
             std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -116,20 +234,51 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn v(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
     fn appimage(dir: &std::path::Path) -> std::path::PathBuf {
         let image = dir.join("downloaded.Thermal Printer.AppImage");
         std::fs::write(&image, b"the appimage").unwrap();
         image
     }
 
+    /// A machine that already has a copy installed, with its launcher and recorded version.
+    fn installed_copy(home: &std::path::Path, bytes: &[u8], version: &str) {
+        let (installed, desktop, _) = paths(home);
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, bytes).unwrap();
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        std::fs::write(&desktop, b"stale").unwrap();
+        if !version.is_empty() {
+            std::fs::write(version_path(home), format!("{version}\n")).unwrap();
+        }
+    }
+
+    /// A copy the person downloaded and ran, outside the installed path.
+    fn download(home: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
+        let path = home.join("Downloads/Thermal.Printer_amd64.AppImage");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn written_at(path: &std::path::Path, at: std::time::SystemTime) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(at))
+            .unwrap();
+    }
+
     #[test]
     fn install_writes_the_copy_the_desktop_entry_and_the_icon() {
         let home = tempfile::tempdir().unwrap();
         let image = appimage(home.path());
-        let state = apply(home.path(), &image).unwrap();
+        let state = apply(home.path(), &image, &v("1.0.1")).unwrap();
         assert!(state.menu_entry);
         let (installed, desktop, icon) = paths(home.path());
         assert_eq!(std::fs::read(&installed).unwrap(), b"the appimage");
+        assert_eq!(installed_version(home.path()), Some(v("1.0.1")));
         assert!(std::fs::metadata(&installed).unwrap().permissions().mode() & 0o111 != 0);
         let entry = std::fs::read_to_string(&desktop).unwrap();
         assert!(entry.contains(&format!("Exec=\"{}\"", installed.display())));
@@ -143,7 +292,7 @@ mod tests {
         let (installed, _, _) = paths(home.path());
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         std::fs::write(&installed, b"the appimage").unwrap();
-        apply(home.path(), &installed).unwrap();
+        apply(home.path(), &installed, &v("1.0.1")).unwrap();
         assert_eq!(std::fs::read(&installed).unwrap(), b"the appimage");
     }
 
@@ -151,7 +300,7 @@ mod tests {
     fn refresh_rewrites_an_installed_entry() {
         let home = tempfile::tempdir().unwrap();
         let image = appimage(home.path());
-        apply(home.path(), &image).unwrap();
+        apply(home.path(), &image, &v("1.0.1")).unwrap();
         let (installed, desktop, _) = paths(home.path());
         std::fs::write(&desktop, b"stale").unwrap();
         refresh(home.path());
@@ -170,19 +319,150 @@ mod tests {
     }
 
     #[test]
-    fn remove_deletes_exactly_those_three_files() {
+    fn remove_deletes_exactly_the_installed_files() {
         let home = tempfile::tempdir().unwrap();
         let image = appimage(home.path());
-        apply(home.path(), &image).unwrap();
+        apply(home.path(), &image, &v("1.0.1")).unwrap();
         let unrelated = home.path().join(".local/share/applications/keep.desktop");
         std::fs::write(&unrelated, b"keep me").unwrap();
         let state = remove(home.path()).unwrap();
         assert!(!state.menu_entry);
         let (installed, desktop, icon) = paths(home.path());
-        for path in [installed, desktop, icon] {
+        for path in [installed, desktop, icon, version_path(home.path())] {
             assert!(!path.exists(), "{} still exists", path.display());
         }
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn a_newer_download_becomes_the_installed_copy() {
+        let home = tempfile::tempdir().unwrap();
+        installed_copy(home.path(), b"1.0.0", "1.0.0");
+        let running = download(home.path(), b"1.0.1");
+
+        let outcome = adopt(home.path(), &running, &v("1.0.1")).unwrap();
+
+        assert_eq!(
+            outcome,
+            Adoption::Updated {
+                from: Some(v("1.0.0")),
+                to: v("1.0.1")
+            }
+        );
+        let (installed, desktop, _) = paths(home.path());
+        assert_eq!(std::fs::read(&installed).unwrap(), b"1.0.1");
+        assert_eq!(
+            std::fs::read(crate::update::previous_path(&installed)).unwrap(),
+            b"1.0.0",
+            "the copy it replaced stays beside it"
+        );
+        assert_eq!(
+            std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(installed_version(home.path()), Some(v("1.0.1")));
+        let entry = std::fs::read_to_string(&desktop).unwrap();
+        assert!(entry.contains(&format!("Exec=\"{}\"", installed.display())));
+    }
+
+    #[test]
+    fn the_installed_copy_records_its_version_when_it_runs() {
+        let home = tempfile::tempdir().unwrap();
+        // An install made before versions were recorded beside the copy.
+        installed_copy(home.path(), b"the installed image", "");
+        let (installed, _, _) = paths(home.path());
+        assert_eq!(installed_version(home.path()), None);
+
+        adopt(home.path(), &installed, &v("1.0.1")).unwrap();
+
+        assert_eq!(installed_version(home.path()), Some(v("1.0.1")));
+        assert_eq!(
+            std::fs::read(&installed).unwrap(),
+            b"the installed image",
+            "recording the version never rewrites the copy"
+        );
+    }
+
+    #[test]
+    fn an_older_download_never_downgrades_the_installed_copy() {
+        let home = tempfile::tempdir().unwrap();
+        installed_copy(home.path(), b"1.0.1", "1.0.1");
+        let running = download(home.path(), b"1.0.0");
+
+        let outcome = adopt(home.path(), &running, &v("1.0.0")).unwrap();
+
+        assert_eq!(outcome, Adoption::None);
+        let (installed, _, _) = paths(home.path());
+        assert_eq!(std::fs::read(&installed).unwrap(), b"1.0.1");
+        assert_eq!(installed_version(home.path()), Some(v("1.0.1")));
+    }
+
+    #[test]
+    fn the_installed_copy_is_never_copied_onto_itself() {
+        let home = tempfile::tempdir().unwrap();
+        installed_copy(home.path(), b"1.0.1", "1.0.1");
+        let (installed, _, _) = paths(home.path());
+
+        assert_eq!(
+            adopt(home.path(), &installed, &v("1.0.1")).unwrap(),
+            Adoption::None
+        );
+        assert!(!crate::update::previous_path(&installed).exists());
+    }
+
+    #[test]
+    fn a_machine_with_nothing_installed_is_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let running = download(home.path(), b"1.0.1");
+
+        assert_eq!(
+            adopt(home.path(), &running, &v("1.0.1")).unwrap(),
+            Adoption::None
+        );
+        let (installed, _, _) = paths(home.path());
+        assert!(!installed.exists());
+    }
+
+    #[test]
+    fn without_a_recorded_version_a_download_made_later_is_adopted() {
+        let home = tempfile::tempdir().unwrap();
+        installed_copy(home.path(), b"installed by hand", "");
+        let running = download(home.path(), b"downloaded after");
+        let (installed, _, _) = paths(home.path());
+        written_at(
+            &installed,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+        );
+
+        let outcome = adopt(home.path(), &running, &v("1.0.1")).unwrap();
+
+        assert_eq!(
+            outcome,
+            Adoption::Updated {
+                from: None,
+                to: v("1.0.1")
+            }
+        );
+        assert_eq!(std::fs::read(&installed).unwrap(), b"downloaded after");
+    }
+
+    #[test]
+    fn without_a_recorded_version_a_download_older_than_the_install_is_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        installed_copy(home.path(), b"installed by hand", "");
+        let running = download(home.path(), b"an old download");
+        let (installed, _, _) = paths(home.path());
+        written_at(
+            &running,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+        );
+        written_at(&installed, std::time::SystemTime::now());
+
+        assert_eq!(
+            adopt(home.path(), &running, &v("1.0.1")).unwrap(),
+            Adoption::None
+        );
+        assert_eq!(std::fs::read(&installed).unwrap(), b"installed by hand");
     }
 
     #[test]
