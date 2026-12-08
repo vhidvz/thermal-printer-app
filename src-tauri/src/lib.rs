@@ -1,4 +1,8 @@
 //! Thermal Printer: a local REST bridge that prints a web page's receipt image on a thermal printer.
+//!
+//! Tests build settings with `Default::default()` then set fields, which reads clearly; the clippy
+//! lint that prefers struct-update syntax is allowed in test code only.
+#![cfg_attr(test, allow(clippy::field_reassign_with_default))]
 
 pub mod auth;
 pub mod connections;

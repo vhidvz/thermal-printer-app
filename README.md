@@ -130,6 +130,7 @@ The desktop app keeps its settings in `<config dir>/thermal-printer/settings.jso
 ## Build from source
 
 Node 22, pnpm 10 and Rust, plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+On Linux, serial-port discovery also needs `libudev-dev` and `pkg-config`.
 
 ```sh
 pnpm install

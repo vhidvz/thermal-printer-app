@@ -78,6 +78,14 @@ pub struct PrintRequest {
     pub origin: Option<String>,
 }
 
+/// What a job carries besides its pixels and print options.
+struct JobMeta {
+    job_id: Option<String>,
+    source: JobSource,
+    origin: Option<String>,
+    width_warning: Option<String>,
+}
+
 /// A width mismatch worth telling the operator about: more than 10 % either way.
 pub fn needs_width_warning(source: u32, target: u32) -> Option<String> {
     let (source, target) = (u64::from(source), u64::from(target));
@@ -93,6 +101,9 @@ pub fn needs_width_warning(source: u32, target: u32) -> Option<String> {
 
 pub type Opener =
     Arc<dyn Fn(&PrinterTarget) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
+
+/// One lock per `job_id` while a twin may be waiting on it.
+type ClaimLock = Arc<tokio::sync::Mutex<()>>;
 
 /// The opener every real queue uses: [`transport::open`] with the sandbox folder as its default.
 pub fn default_opener(sandbox_dir: PathBuf) -> Opener {
@@ -110,7 +121,7 @@ struct Shared {
     /// One claim per `job_id` while a job with it is waiting or printing, taken before any printer's turn — always in
     /// that order, so two locks never deadlock. It keeps the idempotency global: a twin sent to another printer waits
     /// on the claim, then finds the first job's record, instead of printing on its own printer at the same time.
-    claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    claims: Mutex<HashMap<String, ClaimLock>>,
     opener: Opener,
     window: Duration,
     /// Where the log is kept; `None` for tests and for a queue that must not touch disk.
@@ -238,10 +249,12 @@ impl JobQueue {
                     &target,
                     bitmap,
                     options,
-                    job_id,
-                    JobSource::Print,
-                    origin,
-                    width_warning,
+                    JobMeta {
+                        job_id,
+                        source: JobSource::Print,
+                        origin,
+                        width_warning,
+                    },
                 )
                 .await)
         })
@@ -267,7 +280,17 @@ impl JobQueue {
                 return record;
             }
             shared
-                .print(&target, bitmap, options, job_id, source, None, None)
+                .print(
+                    &target,
+                    bitmap,
+                    options,
+                    JobMeta {
+                        job_id,
+                        source,
+                        origin: None,
+                        width_warning: None,
+                    },
+                )
                 .await
         })
         .await
@@ -347,11 +370,14 @@ impl Shared {
         target: &PrinterTarget,
         bitmap: Bitmap,
         options: PrintOptions,
-        job_id: Option<String>,
-        source: JobSource,
-        origin: Option<String>,
-        width_warning: Option<String>,
+        meta: JobMeta,
     ) -> JobRecord {
+        let JobMeta {
+            job_id,
+            source,
+            origin,
+            width_warning,
+        } = meta;
         let bytes = escpos::job_bytes(&bitmap, &options);
         let accepted = JobRecord {
             id: uuid::Uuid::new_v4().to_string(),

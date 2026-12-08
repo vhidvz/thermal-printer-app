@@ -41,7 +41,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
-            libayatana-appindicator3-dev libssl-dev libxdo-dev
+            libayatana-appindicator3-dev libssl-dev libxdo-dev libudev-dev pkg-config
       - run: pnpm install --frozen-lockfile
       - name: Version
         run: |
@@ -83,7 +83,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
-            libayatana-appindicator3-dev libssl-dev libxdo-dev patchelf file
+            libayatana-appindicator3-dev libssl-dev libxdo-dev libudev-dev pkg-config patchelf file \
+            squashfs-tools
       - run: pnpm install --frozen-lockfile
       - run: pnpm generate
       - name: Release text
@@ -112,17 +113,32 @@ jobs:
           releaseBody: ${{ env.NOTES }}
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-      # A bundled libwayland breaks the window on a newer host Mesa, and an AppRun that is not a
-      # program stops the AppImage from starting. The release is a draft, so a red run here means:
-      # do not publish it.
-      - name: Check the AppImage
+      # Tauri's bundler copies the build host's libwayland into the AppImage; a current Mesa then
+      # fails to create an EGL display. No supported config excludes it, so the AppImage is repacked
+      # after bundling and its updater signature regenerated before the asset is replaced.
+      - name: Repack the AppImage without libwayland
         if: runner.os == 'Linux'
+        run: node scripts/repack-appimage.mjs
+      - name: Sign the repacked AppImage
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
           appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
-          chmod +x "$appimage"
-          "$appimage" --appimage-extract >/dev/null
-          node scripts/check-appimage.mjs squashfs-root
+          pnpm tauri signer sign "$appimage"
+      - name: Replace the uploaded Linux assets
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
+          gh release upload "$GITHUB_REF_NAME" "$appimage" "$appimage.sig" --clobber
+      - name: Check the AppImage
+        if: runner.os == 'Linux'
+        run: node scripts/check-appimage.mjs
       - name: Upload bundles (manual runs)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -137,8 +153,8 @@ jobs:
           retention-days: 14
 
   updater-json:
-    # A matrix of separate jobs can overwrite latest.json; the release is only publishable when all
-    # three platforms are present in it.
+    # The repacked AppImages carry new signatures; rewrite latest.json from the uploaded .sig files
+    # so every platform's entry matches the asset that is actually published.
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04
@@ -147,18 +163,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Every platform is in latest.json
+      - name: Build latest.json from the uploaded signatures
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release download "$GITHUB_REF_NAME" -p latest.json -D .
-          node -e '
-            const json = require("./latest.json");
-            const want = ["linux-x86_64", "linux-aarch64", "windows-x86_64"];
-            const missing = want.filter((key) => !json.platforms?.[key]?.url || !json.platforms?.[key]?.signature);
-            if (missing.length) {
-              console.error("latest.json is missing: " + missing.join(", "));
-              process.exit(1);
-            }
-            console.log("ok latest.json carries every platform");
-          '
+          rm -rf assets
+          mkdir -p assets
+          gh release download "$GITHUB_REF_NAME" -p '*.sig' -D assets
+          node scripts/refresh-latest.mjs assets --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" assets/latest.json --clobber

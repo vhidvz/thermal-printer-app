@@ -1,6 +1,8 @@
 //! A printer device file, such as `/dev/usb/lp0` on Linux: open for writing, write every byte.
 
-use super::{Delivery, PrinterInfo, Transport, TransportError, TransportKind};
+use super::{Delivery, Transport, TransportError};
+#[cfg(not(windows))]
+use super::{PrinterInfo, TransportKind};
 use crate::raster::Bitmap;
 use std::path::PathBuf;
 
@@ -34,6 +36,7 @@ impl Transport for Device {
 }
 
 /// USB printer-class device files (`/dev/usb/lp*`), where the OS exposes them.
+#[cfg(not(windows))]
 pub fn discover() -> Vec<PrinterInfo> {
     let Ok(entries) = std::fs::read_dir("/dev/usb") else {
         return Vec::new();
