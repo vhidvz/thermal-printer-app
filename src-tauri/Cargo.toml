@@ -1,6 +1,6 @@
 [package]
 name = "thermal-printer-app"
-version = "0.1.0"
+version = "1.0.0"
 description = "Thermal Printer — a desktop bridge that prints a web page's receipt image on a thermal printer over a local REST API"
 authors = ["Vahid V. <vhid.vz@gmail.com>"]
 edition = "2021"
