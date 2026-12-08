@@ -11,7 +11,7 @@ export function checkDir(dir) {
     const stat = statSync(appRun)
     if (!stat.isFile()) {
       problems.push('AppRun is not a file')
-    } else if ((stat.mode & 0o111) === 0) {
+    } else if (process.platform !== 'win32' && (stat.mode & 0o111) === 0) {
       problems.push('AppRun is not executable')
     } else {
       const head = readFileSync(appRun).subarray(0, 4)
