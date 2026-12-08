@@ -1,5 +1,5 @@
 # Release pipeline.
-#   - A v*.*.* tag: verify, then build Windows (NSIS) and Linux x64/arm64 (AppImage, deb, rpm),
+#   - A v*.*.* tag: verify, then build Windows (NSIS) and Linux x64 (AppImage, deb, rpm),
 #     signed for the updater, and attach them with latest.json to a DRAFT GitHub release whose text
 #     is the CHANGELOG section. Publish it by hand after a look.
 #   - workflow_dispatch: the same verify and build, uploaded as workflow artifacts, no release.
@@ -62,8 +62,6 @@ jobs:
         include:
           - os: ubuntu-22.04
             name: linux-x64
-          - os: ubuntu-22.04-arm
-            name: linux-arm64
           - os: windows-latest
             name: windows
     runs-on: ${{ matrix.os }}
@@ -126,7 +124,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
-          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
+          # Top level only: the bundler keeps its linuxdeploy tools in `tools/`, and a recursive
+          # find picked one of those first on the 1.0.3 build — the tool was signed and, below,
+          # uploaded in place of the app, so the released AppImage kept its bundled libwayland.
+          appimage=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          if [ -z "$appimage" ]; then
+            echo "no app AppImage in the bundle directory" >&2
+            exit 1
+          fi
+          echo "signing $appimage"
           pnpm tauri signer sign "$appimage"
       - name: Replace the uploaded Linux assets
         if: runner.os == 'Linux' && github.ref_type == 'tag'
@@ -134,7 +140,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
+          appimage=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          if [ -z "$appimage" ]; then
+            echo "no app AppImage to upload" >&2
+            exit 1
+          fi
+          echo "uploading $appimage"
           gh release upload "$GITHUB_REF_NAME" "$appimage" "$appimage.sig" --clobber
       - name: Check the AppImage
         if: runner.os == 'Linux'
