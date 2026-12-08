@@ -12,8 +12,9 @@ use crate::raster::Bitmap;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
 use windows_sys::Win32::Graphics::Printing::{
-    ClosePrinter, EndDocPrinter, EndPagePrinter, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW, StartDocPrinterW,
-    StartPagePrinter, WritePrinter, DOC_INFO_1W, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
+    ClosePrinter, EndDocPrinter, EndPagePrinter, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
+    StartDocPrinterW, StartPagePrinter, WritePrinter, DOC_INFO_1W, PRINTER_ENUM_CONNECTIONS,
+    PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
 };
 
 pub struct Spooler {
@@ -45,7 +46,9 @@ fn wide(s: &str) -> Vec<u16> {
 fn last_error(context: &str, printer: &str) -> TransportError {
     // SAFETY: GetLastError only reads the calling thread's last-error value.
     let code = unsafe { GetLastError() };
-    TransportError::Failed(format!("{context} for printer \"{printer}\" failed (Windows error {code})"))
+    TransportError::Failed(format!(
+        "{context} for printer \"{printer}\" failed (Windows error {code})"
+    ))
 }
 
 /// Closes the printer handle on every path out of [`send_raw`].
@@ -69,7 +72,11 @@ fn send_raw(printer: &str, bytes: &[u8]) -> Result<Delivery, TransportError> {
 
     let mut doc_name = wide("Thermal Printer receipt");
     let mut datatype = wide("RAW");
-    let info = DOC_INFO_1W { pDocName: doc_name.as_mut_ptr(), pOutputFile: null_mut(), pDatatype: datatype.as_mut_ptr() };
+    let info = DOC_INFO_1W {
+        pDocName: doc_name.as_mut_ptr(),
+        pOutputFile: null_mut(),
+        pDatatype: datatype.as_mut_ptr(),
+    };
     // SAFETY: `info` and the strings it points at outlive the call.
     if unsafe { StartDocPrinterW(handle.0, 1, &info) } == 0 {
         return Err(last_error("Starting the print job", printer));
@@ -119,16 +126,32 @@ pub fn discover() -> Vec<PrinterInfo> {
     // A u64 buffer keeps PRINTER_INFO_4W's pointers aligned.
     let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
     // SAFETY: the buffer holds `needed` bytes, as the first call asked.
-    let ok = unsafe { EnumPrintersW(flags, null(), 4, buffer.as_mut_ptr().cast(), needed, &mut needed, &mut returned) };
+    let ok = unsafe {
+        EnumPrintersW(
+            flags,
+            null(),
+            4,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+            &mut returned,
+        )
+    };
     if ok == 0 {
         return Vec::new();
     }
     // SAFETY: on success the buffer starts with `returned` PRINTER_INFO_4W records.
-    let infos = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<PRINTER_INFO_4W>(), returned as usize) };
+    let infos = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<PRINTER_INFO_4W>(), returned as usize)
+    };
     infos
         .iter()
         .filter_map(|info| unsafe { from_wide(info.pPrinterName) })
-        .map(|name| PrinterInfo { is_default: default.as_deref() == Some(name.as_str()), kind: TransportKind::WindowsSpooler, name })
+        .map(|name| PrinterInfo {
+            is_default: default.as_deref() == Some(name.as_str()),
+            kind: TransportKind::WindowsSpooler,
+            name,
+        })
         .collect()
 }
 
@@ -159,7 +182,9 @@ unsafe fn from_wide(ptr: *mut u16) -> Option<String> {
     while *ptr.add(len) != 0 {
         len += 1;
     }
-    Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)))
+    Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+        ptr, len,
+    )))
 }
 
 #[cfg(test)]
@@ -179,7 +204,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_printer_is_refused_with_its_name() {
-        let err = Spooler::new("No Such Printer 7f3k".into()).send(b"x", &Bitmap::blank(8, 1)).await.unwrap_err();
+        let err = Spooler::new("No Such Printer 7f3k".into())
+            .send(b"x", &Bitmap::blank(8, 1))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("No Such Printer 7f3k"), "{err}");
     }
 }

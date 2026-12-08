@@ -35,7 +35,12 @@ pub struct PrintOptions {
 
 impl Default for PrintOptions {
     fn default() -> Self {
-        PrintOptions { cut: Cut::Partial, drawer: false, copies: 1, feed_lines: 4 }
+        PrintOptions {
+            cut: Cut::Partial,
+            drawer: false,
+            copies: 1,
+            feed_lines: 4,
+        }
     }
 }
 
@@ -148,7 +153,10 @@ mod tests {
     }
 
     fn count(haystack: &[u8], needle: &[u8]) -> usize {
-        haystack.windows(needle.len()).filter(|w| *w == needle).count()
+        haystack
+            .windows(needle.len())
+            .filter(|w| *w == needle)
+            .count()
     }
 
     #[test]
@@ -166,7 +174,10 @@ mod tests {
     #[test]
     fn band_sizes_encode_little_endian() {
         let bytes = job_bytes(&bitmap(576, 300), &PrintOptions::default());
-        let at = bytes.windows(4).position(|w| w == [0x1D, 0x76, 0x30, 0x00]).unwrap();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == [0x1D, 0x76, 0x30, 0x00])
+            .unwrap();
         // 72 bytes per row = 0x48 0x00; 256 rows = 0x00 0x01.
         assert_eq!(bytes[at + 4..at + 8], [0x48, 0x00, 0x00, 0x01]);
     }
@@ -176,37 +187,74 @@ mod tests {
         let mut b = Bitmap::blank(8, 300);
         b.set(0, 299);
         let bytes = job_bytes(&b, &PrintOptions::default());
-        let second = bytes.windows(8).position(|w| w == [0x1D, 0x76, 0x30, 0x00, 0x01, 0x00, 0x2C, 0x00]).unwrap();
+        let second = bytes
+            .windows(8)
+            .position(|w| w == [0x1D, 0x76, 0x30, 0x00, 0x01, 0x00, 0x2C, 0x00])
+            .unwrap();
         // The second band holds rows 256..300; its last byte is row 299 with the leftmost dot set.
         assert_eq!(bytes[second + 8 + 43], 0x80);
     }
 
     #[test]
     fn partial_cut_is_gs_v_66_0_after_the_feed() {
-        let bytes = job_bytes(&bitmap(8, 1), &PrintOptions { feed_lines: 4, ..PrintOptions::default() });
+        let bytes = job_bytes(
+            &bitmap(8, 1),
+            &PrintOptions {
+                feed_lines: 4,
+                ..PrintOptions::default()
+            },
+        );
         assert!(bytes.ends_with(&[0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]));
     }
 
     #[test]
     fn full_cut_and_no_cut() {
-        let full = job_bytes(&bitmap(8, 1), &PrintOptions { cut: Cut::Full, ..PrintOptions::default() });
+        let full = job_bytes(
+            &bitmap(8, 1),
+            &PrintOptions {
+                cut: Cut::Full,
+                ..PrintOptions::default()
+            },
+        );
         assert!(full.ends_with(&CUT_FULL));
-        let none = job_bytes(&bitmap(8, 1), &PrintOptions { cut: Cut::None, ..PrintOptions::default() });
+        let none = job_bytes(
+            &bitmap(8, 1),
+            &PrintOptions {
+                cut: Cut::None,
+                ..PrintOptions::default()
+            },
+        );
         assert_eq!(count(&none, &[0x1D, 0x56]), 0);
     }
 
     #[test]
     fn drawer_kick_comes_once_before_the_image() {
-        let bytes = job_bytes(&bitmap(8, 1), &PrintOptions { drawer: true, copies: 2, ..PrintOptions::default() });
+        let bytes = job_bytes(
+            &bitmap(8, 1),
+            &PrintOptions {
+                drawer: true,
+                copies: 2,
+                ..PrintOptions::default()
+            },
+        );
         assert_eq!(count(&bytes, &DRAWER_KICK), 1);
         let kick = bytes.windows(5).position(|w| w == DRAWER_KICK).unwrap();
-        let image = bytes.windows(4).position(|w| w == [0x1D, 0x76, 0x30, 0x00]).unwrap();
+        let image = bytes
+            .windows(4)
+            .position(|w| w == [0x1D, 0x76, 0x30, 0x00])
+            .unwrap();
         assert!(kick < image);
     }
 
     #[test]
     fn copies_repeat_the_whole_receipt() {
-        let bytes = job_bytes(&bitmap(8, 1), &PrintOptions { copies: 3, ..PrintOptions::default() });
+        let bytes = job_bytes(
+            &bitmap(8, 1),
+            &PrintOptions {
+                copies: 3,
+                ..PrintOptions::default()
+            },
+        );
         assert_eq!(bands(&bytes).len(), 3);
         assert_eq!(count(&bytes, &CUT_PARTIAL), 3);
         assert_eq!(count(&bytes, &INIT), 3);

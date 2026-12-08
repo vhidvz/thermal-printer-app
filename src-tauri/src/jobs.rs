@@ -8,9 +8,10 @@ use crate::escpos::{self, PrintOptions};
 use crate::raster::{self, Bitmap, Mode, RasterError};
 use crate::transport::{self, Delivery, PrinterTarget, Transport, TransportError, TransportKind};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,9 +19,12 @@ pub const IDEMPOTENCY_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// How many finished jobs the log keeps.
 pub const LOG_SIZE: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum JobState {
+    /// Accepted and being printed right now; a restart turns it into `FAILED`.
+    #[serde(rename = "IN_FLIGHT")]
+    InFlight,
     /// A print spooler accepted the job; whether paper came out is the spooler's to know.
     Spooled,
     /// A device or socket took every byte.
@@ -30,7 +34,17 @@ pub enum JobState {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+/// Where a job came from: a site's API call, the console's test page, or the tray's test page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum JobSource {
+    #[default]
+    Print,
+    Test,
+    Tray,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct JobRecord {
     pub id: String,
     pub job_id: Option<String>,
@@ -43,6 +57,14 @@ pub struct JobRecord {
     pub rows: u32,
     pub bytes: usize,
     pub sandbox_path: Option<String>,
+    #[serde(default)]
+    pub source: JobSource,
+    /// The web origin a page printed from; absent for a local program and for the console.
+    #[serde(default)]
+    pub origin: Option<String>,
+    /// A word to the operator when the image and the configured width disagree by more than 10 %.
+    #[serde(default)]
+    pub width_warning: Option<String>,
 }
 
 /// A print request whose image is already decoded from its transport encoding.
@@ -52,9 +74,25 @@ pub struct PrintRequest {
     pub threshold: u8,
     pub options: PrintOptions,
     pub job_id: Option<String>,
+    /// The web origin the request came from, for the record.
+    pub origin: Option<String>,
 }
 
-pub type Opener = Arc<dyn Fn(&PrinterTarget) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
+/// A width mismatch worth telling the operator about: more than 10 % either way.
+pub fn needs_width_warning(source: u32, target: u32) -> Option<String> {
+    let (source, target) = (u64::from(source), u64::from(target));
+    let difference = source.abs_diff(target);
+    if difference * 10 > target {
+        Some(format!(
+            "the image is {source} dots wide but this printer prints {target}"
+        ))
+    } else {
+        None
+    }
+}
+
+pub type Opener =
+    Arc<dyn Fn(&PrinterTarget) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
 
 /// The opener every real queue uses: [`transport::open`] with the sandbox folder as its default.
 pub fn default_opener(sandbox_dir: PathBuf) -> Opener {
@@ -69,16 +107,17 @@ struct Inner {
 /// The queue's state, shared with the task each job runs in.
 struct Shared {
     inner: Mutex<Inner>,
-    /// One turn per physical printer, held for the whole of a job — its image and its bytes — so a printer's jobs
-    /// print in the order their turns were taken and never interleave on its wire, while two printers print at once.
-    /// Keyed by the connection, not the name a caller uses: two names for one printer still share its turn.
-    turns: Mutex<HashMap<(TransportKind, String), Arc<tokio::sync::Mutex<()>>>>,
     /// One claim per `job_id` while a job with it is waiting or printing, taken before any printer's turn — always in
     /// that order, so two locks never deadlock. It keeps the idempotency global: a twin sent to another printer waits
     /// on the claim, then finds the first job's record, instead of printing on its own printer at the same time.
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     opener: Opener,
     window: Duration,
+    /// Where the log is kept; `None` for tests and for a queue that must not touch disk.
+    path: Option<PathBuf>,
+    persist_warned: AtomicBool,
+    /// One writer at a time: two printers finishing together must not interleave one temp file.
+    persist_lock: Mutex<()>,
 }
 
 /// A held `job_id` claim; on drop it leaves the map clean when nobody else waits on it.
@@ -92,7 +131,10 @@ impl Drop for Claim {
     fn drop(&mut self) {
         let mut claims = self.shared.claims.lock().expect("claims lock");
         // The map and this guard hold two references; any more is a twin still waiting, which keeps the entry.
-        if claims.get(&self.job_id).is_some_and(|lock| Arc::strong_count(lock) <= 2) {
+        if claims
+            .get(&self.job_id)
+            .is_some_and(|lock| Arc::strong_count(lock) <= 2)
+        {
             claims.remove(&self.job_id);
         }
         self.guard.take();
@@ -101,6 +143,7 @@ impl Drop for Claim {
 
 pub struct JobQueue {
     shared: Arc<Shared>,
+    connections: Arc<crate::connections::Connections>,
 }
 
 impl JobQueue {
@@ -109,15 +152,39 @@ impl JobQueue {
     }
 
     pub fn with_window(opener: Opener, window: Duration) -> Self {
+        Self::build(opener, window, None)
+    }
+
+    /// A queue whose log survives a restart, kept at `path`.
+    pub fn with_store(opener: Opener, window: Duration, path: PathBuf) -> Self {
+        Self::build(opener, window, Some(path))
+    }
+
+    fn build(opener: Opener, window: Duration, path: Option<PathBuf>) -> Self {
+        let mut inner = Inner {
+            log: VecDeque::with_capacity(LOG_SIZE),
+            seen: HashMap::new(),
+        };
+        if let Some(path) = &path {
+            load_into(path, window, &mut inner);
+        }
         JobQueue {
             shared: Arc::new(Shared {
-                inner: Mutex::new(Inner { log: VecDeque::with_capacity(LOG_SIZE), seen: HashMap::new() }),
-                turns: Mutex::new(HashMap::new()),
+                inner: Mutex::new(inner),
                 claims: Mutex::new(HashMap::new()),
                 opener,
                 window,
+                path,
+                persist_warned: AtomicBool::new(false),
+                persist_lock: Mutex::new(()),
             }),
+            connections: Arc::new(crate::connections::Connections::default()),
         }
+    }
+
+    /// The printer turns this queue holds, shared with the status reader.
+    pub fn connections(&self) -> Arc<crate::connections::Connections> {
+        self.connections.clone()
     }
 
     /// Rasterises and prints `req` on `target`. An image that cannot be printed is the caller's
@@ -126,25 +193,57 @@ impl JobQueue {
     /// The turn is taken here, in submission order (tokio's mutex is fair), and the job then runs
     /// in a task of its own: a caller that stops waiting — a closed connection, a reloaded page —
     /// can no longer leave a job half printed and unrecorded, which would let its retry print twice.
-    pub async fn submit(&self, target: &PrinterTarget, req: PrintRequest) -> Result<JobRecord, RasterError> {
+    pub async fn submit(
+        &self,
+        target: &PrinterTarget,
+        req: PrintRequest,
+    ) -> Result<JobRecord, RasterError> {
         // Answer a repeat before waiting for a turn or spending the CPU on its image.
         if let Some(record) = self.shared.repeat_of(req.job_id.as_deref()) {
             return Ok(record);
         }
         let claim = Shared::claim(&self.shared, req.job_id.as_deref()).await;
-        let turn = self.shared.turn_of(target).lock_owned().await;
+        let turn = self.connections.turn(target).await;
         let (shared, target) = (self.shared.clone(), target.clone());
+        // The header is enough to warn about a width mismatch; the pixels stay for the blocking task.
+        let source_width = image::ImageReader::new(std::io::Cursor::new(&req.png))
+            .with_guessed_format()
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .map(|(width, _)| width);
+        let width_warning =
+            source_width.and_then(|width| needs_width_warning(width, target.width_dots));
+        let PrintRequest {
+            png,
+            mode,
+            threshold,
+            options,
+            job_id,
+            origin,
+        } = req;
         tokio::spawn(async move {
             let (_claim, _turn) = (claim, turn);
             // Checked again in turn: a twin submitted earlier has finished by now.
-            if let Some(record) = shared.repeat_of(req.job_id.as_deref()) {
+            if let Some(record) = shared.repeat_of(job_id.as_deref()) {
                 return Ok(record);
             }
-            let (png, width, mode, threshold) = (req.png, target.width_dots, req.mode, req.threshold);
-            let bitmap = tokio::task::spawn_blocking(move || raster::rasterize(&png, width, mode, threshold))
-                .await
-                .map_err(|e| RasterError::Decode(format!("the image task stopped: {e}")))??;
-            Ok(shared.print(&target, bitmap, req.options, req.job_id).await)
+            let width = target.width_dots;
+            let bitmap = tokio::task::spawn_blocking(move || {
+                raster::rasterize(&png, width, mode, threshold)
+            })
+            .await
+            .map_err(|e| RasterError::Decode(format!("the image task stopped: {e}")))??;
+            Ok(shared
+                .print(
+                    &target,
+                    bitmap,
+                    options,
+                    job_id,
+                    JobSource::Print,
+                    origin,
+                    width_warning,
+                )
+                .await)
         })
         .await
         .map_err(|e| RasterError::Decode(format!("the print task stopped: {e}")))?
@@ -157,16 +256,19 @@ impl JobQueue {
         bitmap: Bitmap,
         options: PrintOptions,
         job_id: Option<String>,
+        source: JobSource,
     ) -> JobRecord {
         let claim = Shared::claim(&self.shared, job_id.as_deref()).await;
-        let turn = self.shared.turn_of(target).lock_owned().await;
+        let turn = self.connections.turn(target).await;
         let (shared, target) = (self.shared.clone(), target.clone());
         tokio::spawn(async move {
             let (_claim, _turn) = (claim, turn);
             if let Some(record) = shared.repeat_of(job_id.as_deref()) {
                 return record;
             }
-            shared.print(&target, bitmap, options, job_id).await
+            shared
+                .print(&target, bitmap, options, job_id, source, None, None)
+                .await
         })
         .await
         .expect("a print task does not panic")
@@ -174,7 +276,49 @@ impl JobQueue {
 
     /// The newest `limit` records, newest first.
     pub fn recent(&self, limit: usize) -> Vec<JobRecord> {
-        self.shared.inner.lock().expect("job log lock").log.iter().take(limit).cloned().collect()
+        self.shared
+            .inner
+            .lock()
+            .expect("job log lock")
+            .log
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    /// Jobs accepted but not yet finished.
+    pub fn in_flight(&self) -> usize {
+        self.shared
+            .inner
+            .lock()
+            .expect("job log lock")
+            .log
+            .iter()
+            .filter(|record| record.state == JobState::InFlight)
+            .count()
+    }
+
+    /// Waits until nothing is printing, or `timeout` passes; `false` means a job is still in flight.
+    pub async fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while self.in_flight() > 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        true
+    }
+
+    /// Empties the history and the idempotency index.
+    pub fn clear(&self) {
+        {
+            let mut inner = self.shared.inner.lock().expect("job log lock");
+            inner.log.clear();
+            inner.seen.clear();
+        }
+        self.shared.persist();
     }
 }
 
@@ -182,20 +326,50 @@ impl Shared {
     /// Waits for, then holds, the claim on `job_id`; nothing to claim for a job without one.
     async fn claim(shared: &Arc<Shared>, job_id: Option<&str>) -> Option<Claim> {
         let job_id = job_id?.to_string();
-        let lock = shared.claims.lock().expect("claims lock").entry(job_id.clone()).or_default().clone();
+        let lock = shared
+            .claims
+            .lock()
+            .expect("claims lock")
+            .entry(job_id.clone())
+            .or_default()
+            .clone();
         let guard = lock.lock_owned().await;
-        Some(Claim { shared: shared.clone(), job_id, guard: Some(guard) })
+        Some(Claim {
+            shared: shared.clone(),
+            job_id,
+            guard: Some(guard),
+        })
     }
 
-    /// The turn of the physical printer `target` reaches, made on its first job.
-    fn turn_of(&self, target: &PrinterTarget) -> Arc<tokio::sync::Mutex<()>> {
-        let mut turns = self.turns.lock().expect("turns lock");
-        turns.entry((target.kind, target.name.clone())).or_default().clone()
-    }
-
-    /// Sends one job and records it. The caller holds the turn.
-    async fn print(&self, target: &PrinterTarget, bitmap: Bitmap, options: PrintOptions, job_id: Option<String>) -> JobRecord {
+    /// Sends one job and records it, from acceptance to outcome. The caller holds the turn.
+    async fn print(
+        &self,
+        target: &PrinterTarget,
+        bitmap: Bitmap,
+        options: PrintOptions,
+        job_id: Option<String>,
+        source: JobSource,
+        origin: Option<String>,
+        width_warning: Option<String>,
+    ) -> JobRecord {
         let bytes = escpos::job_bytes(&bitmap, &options);
+        let accepted = JobRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            job_id,
+            state: JobState::InFlight,
+            error: None,
+            printer: target.name.clone(),
+            kind: target.kind,
+            at: Utc::now(),
+            rows: bitmap.height,
+            bytes: bytes.len(),
+            sandbox_path: None,
+            source,
+            origin,
+            width_warning,
+        };
+        self.upsert(accepted.clone());
+
         let outcome = match (self.opener)(target) {
             Ok(transport) => transport.send(&bytes, &bitmap).await,
             Err(e) => Err(e),
@@ -207,31 +381,71 @@ impl Shared {
             Err(TransportError::Failed(message)) => (JobState::Failed, Some(message), None),
         };
         let record = JobRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            job_id: job_id.clone(),
             state,
             error,
-            printer: target.name.clone(),
-            kind: target.kind,
-            at: Utc::now(),
-            rows: bitmap.height,
-            bytes: bytes.len(),
             sandbox_path,
+            ..accepted
         };
         if state == JobState::Failed {
             tracing::warn!(job = %record.id, printer = %record.printer, error = ?record.error, "print job failed");
         }
-
-        let mut inner = self.inner.lock().expect("job log lock");
-        if inner.log.len() == LOG_SIZE {
-            inner.log.pop_back();
-        }
-        inner.log.push_front(record.clone());
-        // Only a job that printed is remembered: a failure printed nothing, so its retry must print.
-        if let (Some(id), true) = (job_id, state != JobState::Failed) {
-            inner.seen.insert(id, (Instant::now(), record.clone()));
-        }
+        self.upsert(record.clone());
         record
+    }
+
+    /// Puts a record in the log (newest first, keeping the newest [`LOG_SIZE`]), updates the
+    /// idempotency index and writes the file. A failed attempt is not remembered, so it can retry.
+    fn upsert(&self, record: JobRecord) {
+        {
+            let mut inner = self.inner.lock().expect("job log lock");
+            if let Some(existing) = inner.log.iter_mut().find(|r| r.id == record.id) {
+                *existing = record.clone();
+            } else {
+                if inner.log.len() == LOG_SIZE {
+                    inner.log.pop_back();
+                }
+                inner.log.push_front(record.clone());
+            }
+            match record.state {
+                JobState::Failed => {
+                    if let Some(job_id) = &record.job_id {
+                        inner.seen.remove(job_id);
+                    }
+                }
+                JobState::InFlight => {}
+                _ => {
+                    if let Some(job_id) = &record.job_id {
+                        inner
+                            .seen
+                            .insert(job_id.clone(), (Instant::now(), record.clone()));
+                    }
+                }
+            }
+        }
+        self.persist();
+    }
+
+    /// Writes the log beside the settings; a failure is logged once and never fails a print.
+    fn persist(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        // The snapshot and the write happen under one lock, so the file always ends on the last
+        // complete state and two printers finishing together never share the temp file.
+        let _guard = self.persist_lock.lock().expect("persist lock");
+        let records: Vec<JobRecord> = self
+            .inner
+            .lock()
+            .expect("job log lock")
+            .log
+            .iter()
+            .cloned()
+            .collect();
+        if let Err(e) = write_records(path, &records) {
+            if !self.persist_warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(path = %path.display(), "the job log could not be written: {e}");
+            }
+        }
     }
 
     /// The record a repeated `job_id` answers, while its window lasts; expired entries are dropped.
@@ -242,6 +456,51 @@ impl Shared {
         inner.seen.retain(|_, (at, _)| at.elapsed() < window);
         inner.seen.get(job_id).map(|(_, record)| record.clone())
     }
+}
+
+/// Reads a saved log, turning a job a restart cut off into a visible failure and rebuilding the
+/// ten-minute idempotency index from the successes.
+fn load_into(path: &Path, window: Duration, inner: &mut Inner) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(mut records) = serde_json::from_str::<Vec<JobRecord>>(&text) else {
+        tracing::warn!(path = %path.display(), "the job log is not readable; starting empty");
+        return;
+    };
+    for record in &mut records {
+        if record.state == JobState::InFlight {
+            record.state = JobState::Failed;
+            record.error = Some("interrupted by a restart".to_string());
+        }
+    }
+    for record in &records {
+        if record.state == JobState::Failed || record.state == JobState::InFlight {
+            continue;
+        }
+        let Some(job_id) = &record.job_id else {
+            continue;
+        };
+        let age = Utc::now().signed_duration_since(record.at);
+        if age.to_std().is_ok_and(|age| age < window) {
+            inner
+                .seen
+                .insert(job_id.clone(), (Instant::now(), record.clone()));
+        }
+    }
+    inner.log = records.into();
+}
+
+fn write_records(path: &Path, records: &[JobRecord]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(records).expect("job records serialise"),
+    )?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -271,11 +530,20 @@ mod tests {
     }
 
     fn queue(fake: Arc<Fake>, window: Duration) -> JobQueue {
-        JobQueue::with_window(Arc::new(move |_| Ok(Box::new(FakeTransport(fake.clone())) as Box<dyn Transport>)), window)
+        JobQueue::with_window(
+            Arc::new(move |_| Ok(Box::new(FakeTransport(fake.clone())) as Box<dyn Transport>)),
+            window,
+        )
     }
 
     fn target() -> PrinterTarget {
-        PrinterTarget { kind: TransportKind::WindowsSpooler, name: "XP-80C".into(), width_dots: 64 }
+        PrinterTarget {
+            kind: TransportKind::WindowsSpooler,
+            name: "XP-80C".into(),
+            width_dots: 64,
+            baud: None,
+            flow: crate::transport::FlowControl::XonXoff,
+        }
     }
 
     fn request(job_id: Option<&str>) -> PrintRequest {
@@ -285,7 +553,16 @@ mod tests {
             threshold: 160,
             options: PrintOptions::default(),
             job_id: job_id.map(str::to_string),
+            origin: None,
         }
+    }
+
+    fn queue_at(path: std::path::PathBuf, fake: Arc<Fake>) -> JobQueue {
+        JobQueue::with_store(
+            Arc::new(move |_| Ok(Box::new(FakeTransport(fake.clone())) as Box<dyn Transport>)),
+            IDEMPOTENCY_WINDOW,
+            path,
+        )
     }
 
     #[tokio::test]
@@ -305,7 +582,10 @@ mod tests {
         let q = Arc::new(queue(fake.clone(), IDEMPOTENCY_WINDOW));
         // Two submits racing, as a double tap does.
         let t = target();
-        let (a, b) = tokio::join!(q.submit(&t, request(Some("sale-7"))), q.submit(&t, request(Some("sale-7"))));
+        let (a, b) = tokio::join!(
+            q.submit(&t, request(Some("sale-7"))),
+            q.submit(&t, request(Some("sale-7")))
+        );
         assert_eq!(a.unwrap().id, b.unwrap().id);
         assert_eq!(fake.sends.lock().unwrap().len(), 1);
     }
@@ -330,13 +610,21 @@ mod tests {
             let q = q.clone();
             let mut req = request(None);
             req.options.feed_lines = i;
-            tasks.push(tokio::spawn(async move { q.submit(&target(), req).await.unwrap() }));
+            tasks.push(tokio::spawn(async move {
+                q.submit(&target(), req).await.unwrap()
+            }));
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         for t in tasks {
             t.await.unwrap();
         }
-        let feeds: Vec<u8> = fake.sends.lock().unwrap().iter().map(|b| b[b.len() - 5]).collect();
+        let feeds: Vec<u8> = fake
+            .sends
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b[b.len() - 5])
+            .collect();
         assert_eq!(feeds, vec![0, 1, 2, 3, 4]);
     }
 
@@ -358,13 +646,27 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(150))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(150)))
+                    as Box<dyn Transport>,
+            )
         }));
         let t = target();
-        let cancelled = tokio::time::timeout(Duration::from_millis(40), q.submit(&t, request(Some("sale-1")))).await;
-        assert!(cancelled.is_err(), "the first request should have been cut off mid-print");
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(40),
+            q.submit(&t, request(Some("sale-1"))),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "the first request should have been cut off mid-print"
+        );
         let retry = q.submit(&t, request(Some("sale-1"))).await.unwrap();
-        assert_eq!(fake.sends.lock().unwrap().len(), 1, "the retry printed a second receipt");
+        assert_eq!(
+            fake.sends.lock().unwrap().len(),
+            1,
+            "the retry printed a second receipt"
+        );
         assert_eq!(retry.job_id.as_deref(), Some("sale-1"));
         assert_eq!(q.recent(10).len(), 1);
     }
@@ -374,16 +676,29 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = Arc::new(JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(200))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(200)))
+                    as Box<dyn Transport>,
+            )
         })));
         let counter = target();
-        let kitchen = PrinterTarget { name: "XP-58".into(), ..target() };
+        let kitchen = PrinterTarget {
+            name: "XP-58".into(),
+            ..target()
+        };
         let started = Instant::now();
-        let (a, b) = tokio::join!(q.submit(&counter, request(None)), q.submit(&kitchen, request(None)));
+        let (a, b) = tokio::join!(
+            q.submit(&counter, request(None)),
+            q.submit(&kitchen, request(None))
+        );
         a.unwrap();
         b.unwrap();
         // Each holds its own printer for 200 ms; one after the other would take at least 400 ms.
-        assert!(started.elapsed() < Duration::from_millis(380), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(380),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
@@ -392,13 +707,28 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120)))
+                    as Box<dyn Transport>,
+            )
         }));
-        let (counter, kitchen) = (target(), PrinterTarget { name: "XP-58".into(), ..target() });
-        let (a, b) =
-            tokio::join!(q.submit(&counter, request(Some("sale-2"))), q.submit(&kitchen, request(Some("sale-2"))));
+        let (counter, kitchen) = (
+            target(),
+            PrinterTarget {
+                name: "XP-58".into(),
+                ..target()
+            },
+        );
+        let (a, b) = tokio::join!(
+            q.submit(&counter, request(Some("sale-2"))),
+            q.submit(&kitchen, request(Some("sale-2")))
+        );
         assert_eq!(a.unwrap().id, b.unwrap().id);
-        assert_eq!(fake.sends.lock().unwrap().len(), 1, "the receipt printed on both printers");
+        assert_eq!(
+            fake.sends.lock().unwrap().len(),
+            1,
+            "the receipt printed on both printers"
+        );
     }
 
     #[tokio::test]
@@ -406,21 +736,31 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let printer = fake.clone();
         let q = Arc::new(JobQueue::new(Arc::new(move |_| {
-            Ok(Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120))) as Box<dyn Transport>)
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(120)))
+                    as Box<dyn Transport>,
+            )
         })));
         let t = target();
         let started = Instant::now();
         let (a, b) = tokio::join!(q.submit(&t, request(None)), q.submit(&t, request(None)));
         a.unwrap();
         b.unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(240), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_millis(240),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
     async fn a_tall_receipt_submitted_first_prints_first() {
         let fake = Arc::new(Fake::default());
         let q = Arc::new(queue(fake.clone(), IDEMPOTENCY_WINDOW));
-        let tall = PrintRequest { png: png(&RgbaImage::from_pixel(64, 15_000, Rgba([0, 0, 0, 255]))), ..request(None) };
+        let tall = PrintRequest {
+            png: png(&RgbaImage::from_pixel(64, 15_000, Rgba([0, 0, 0, 255]))),
+            ..request(None)
+        };
         let short = request(None);
         let (qa, qb) = (q.clone(), q.clone());
         let a = tokio::spawn(async move { qa.submit(&target(), tall).await.unwrap() });
@@ -428,7 +768,11 @@ mod tests {
         let b = tokio::spawn(async move { qb.submit(&target(), short).await.unwrap() });
         let (a, b) = (a.await.unwrap(), b.await.unwrap());
         let sends = fake.sends.lock().unwrap();
-        assert_eq!(sends[0].len(), a.bytes, "the short receipt jumped the queue");
+        assert_eq!(
+            sends[0].len(),
+            a.bytes,
+            "the short receipt jumped the queue"
+        );
         assert_eq!(sends[1].len(), b.bytes);
     }
 
@@ -436,7 +780,14 @@ mod tests {
     async fn the_log_keeps_the_newest_200_newest_first() {
         let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
         for _ in 0..(LOG_SIZE + 5) {
-            q.submit_bitmap(&target(), Bitmap::blank(64, 1), PrintOptions::default(), None).await;
+            q.submit_bitmap(
+                &target(),
+                Bitmap::blank(64, 1),
+                PrintOptions::default(),
+                None,
+                JobSource::Test,
+            )
+            .await;
         }
         let all = q.recent(1000);
         assert_eq!(all.len(), LOG_SIZE);
@@ -446,7 +797,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_transport_error_records_failed_with_its_message() {
-        let fake = Arc::new(Fake { fail: Some("the printer is out of paper".into()), ..Fake::default() });
+        let fake = Arc::new(Fake {
+            fail: Some("the printer is out of paper".into()),
+            ..Fake::default()
+        });
         let q = queue(fake, IDEMPOTENCY_WINDOW);
         let record = q.submit(&target(), request(None)).await.unwrap();
         assert_eq!(record.state, JobState::Failed);
@@ -457,7 +811,10 @@ mod tests {
     #[tokio::test]
     async fn a_failed_job_id_may_be_retried_at_once() {
         // A failure printed nothing, so the same job_id must not be stuck on it for ten minutes.
-        let fake = Arc::new(Fake { fail: Some("offline".into()), ..Fake::default() });
+        let fake = Arc::new(Fake {
+            fail: Some("offline".into()),
+            ..Fake::default()
+        });
         let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);
         q.submit(&target(), request(Some("sale-9"))).await.unwrap();
         q.submit(&target(), request(Some("sale-9"))).await.unwrap();
@@ -469,14 +826,205 @@ mod tests {
         let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
         let mut req = request(None);
         req.png = b"nope".to_vec();
-        assert!(matches!(q.submit(&target(), req).await, Err(RasterError::Decode(_))));
+        assert!(matches!(
+            q.submit(&target(), req).await,
+            Err(RasterError::Decode(_))
+        ));
         assert!(q.recent(10).is_empty());
     }
 
     #[tokio::test]
     async fn an_unopenable_printer_is_a_failed_record() {
-        let q = JobQueue::new(Arc::new(|_| Err(TransportError::Failed("no such printer".into()))));
+        let q = JobQueue::new(Arc::new(|_| {
+            Err(TransportError::Failed("no such printer".into()))
+        }));
         let record = q.submit(&target(), request(None)).await.unwrap();
-        assert_eq!((record.state, record.error.as_deref()), (JobState::Failed, Some("no such printer")));
+        assert_eq!(
+            (record.state, record.error.as_deref()),
+            (JobState::Failed, Some("no such printer"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_job_log_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        let fake = Arc::new(Fake::default());
+        queue_at(path.clone(), fake.clone())
+            .submit(&target(), request(None))
+            .await
+            .unwrap();
+
+        let reloaded = JobQueue::with_store(
+            Arc::new(|_| unreachable!("a reloaded queue prints nothing")),
+            IDEMPOTENCY_WINDOW,
+            path,
+        );
+        let records = reloaded.recent(10);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, JobState::Spooled);
+    }
+
+    #[tokio::test]
+    async fn a_successful_job_id_is_still_blocked_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        let fake = Arc::new(Fake::default());
+        queue_at(path.clone(), fake.clone())
+            .submit(&target(), request(Some("sale-11")))
+            .await
+            .unwrap();
+
+        let reloaded = queue_at(path, fake.clone());
+        let record = reloaded
+            .submit(&target(), request(Some("sale-11")))
+            .await
+            .unwrap();
+        assert_eq!(record.job_id.as_deref(), Some("sale-11"));
+        assert_eq!(
+            fake.sends.lock().unwrap().len(),
+            1,
+            "the retry printed a second receipt"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_job_becomes_failed_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        let record = JobRecord {
+            id: "j1".into(),
+            job_id: Some("sale-12".into()),
+            state: JobState::InFlight,
+            error: None,
+            printer: "XP-80C".into(),
+            kind: TransportKind::WindowsSpooler,
+            at: Utc::now(),
+            rows: 10,
+            bytes: 5,
+            sandbox_path: None,
+            source: JobSource::Print,
+            origin: None,
+            width_warning: None,
+        };
+        std::fs::write(&path, serde_json::to_vec(&vec![record]).unwrap()).unwrap();
+
+        let q = JobQueue::with_store(
+            Arc::new(|_| unreachable!("a reloaded queue prints nothing")),
+            IDEMPOTENCY_WINDOW,
+            path,
+        );
+        let records = q.recent(10);
+        assert_eq!(records[0].state, JobState::Failed);
+        assert!(records[0]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("interrupted"));
+    }
+
+    #[tokio::test]
+    async fn a_width_mismatch_over_ten_percent_is_recorded() {
+        let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
+        let wide = PrintRequest {
+            png: png(&RgbaImage::from_pixel(128, 10, Rgba([0, 0, 0, 255]))),
+            ..request(None)
+        };
+        let record = q.submit(&target(), wide).await.unwrap();
+        assert!(record.width_warning.is_some(), "{record:?}");
+
+        let near = PrintRequest {
+            png: png(&RgbaImage::from_pixel(60, 10, Rgba([0, 0, 0, 255]))),
+            ..request(None)
+        };
+        let record = q.submit(&target(), near).await.unwrap();
+        assert_eq!(record.width_warning, None);
+    }
+
+    #[tokio::test]
+    async fn a_persist_failure_does_not_fail_the_print() {
+        // The parent is a file, so the directory cannot be created: the write fails, the print does not.
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let q = queue_at(blocker.join("jobs.json"), Arc::new(Fake::default()));
+        let record = q.submit(&target(), request(None)).await.unwrap();
+        assert_eq!(record.state, JobState::Spooled);
+    }
+
+    #[tokio::test]
+    async fn a_test_page_is_marked_test_and_a_page_print_is_marked_print() {
+        let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
+        let test = q
+            .submit_bitmap(
+                &target(),
+                Bitmap::blank(64, 1),
+                PrintOptions::default(),
+                None,
+                JobSource::Test,
+            )
+            .await;
+        let page = q.submit(&target(), request(None)).await.unwrap();
+        assert_eq!(test.source, JobSource::Test);
+        assert_eq!(page.source, JobSource::Print);
+    }
+
+    #[tokio::test]
+    async fn wait_for_a_busy_queue_times_out() {
+        let fake = Arc::new(Fake::default());
+        let printer = fake.clone();
+        let q = Arc::new(JobQueue::new(Arc::new(move |_| {
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(150)))
+                    as Box<dyn Transport>,
+            )
+        })));
+        let t = target();
+        let run = tokio::spawn({
+            let q = q.clone();
+            async move { q.submit(&t, request(None)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!q.wait_idle(Duration::from_millis(20)).await);
+        run.await.unwrap().unwrap();
+        assert!(q.wait_idle(Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn a_concurrent_log_write_stays_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        let fake = Arc::new(Fake::default());
+        let q = Arc::new(queue_at(path.clone(), fake.clone()));
+        let mut tasks = Vec::new();
+        for i in 0..24u8 {
+            let q = q.clone();
+            let printer = PrinterTarget {
+                name: format!("XP-{i}"),
+                ..target()
+            };
+            tasks.push(tokio::spawn(async move {
+                q.submit(&printer, request(None)).await.unwrap()
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let records: Vec<JobRecord> = serde_json::from_str(&text).expect("the log is not readable");
+        assert_eq!(records.len(), 24, "the log lost a job");
+        let reloaded = JobQueue::with_store(Arc::new(|_| unreachable!()), IDEMPOTENCY_WINDOW, path);
+        assert_eq!(reloaded.recent(100).len(), 24);
+    }
+
+    #[tokio::test]
+    async fn clearing_the_history_forgets_the_idempotency_index_too() {
+        let fake = Arc::new(Fake::default());
+        let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);
+        q.submit(&target(), request(Some("sale-13"))).await.unwrap();
+        q.clear();
+        assert!(q.recent(10).is_empty());
+        q.submit(&target(), request(Some("sale-13"))).await.unwrap();
+        assert_eq!(fake.sends.lock().unwrap().len(), 2);
     }
 }

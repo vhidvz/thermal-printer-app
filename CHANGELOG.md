@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
+### Added
+
+- A signed in-app updater: checks GitHub, waits for a quiet print queue, keeps the previous AppImage, and restarts. @vhidvz
+- Serial printing (COM, ttyUSB, ttyACM) with selectable speed and XON/XOFF or RTS/CTS flow control. @vhidvz
+- The printer's real state over network and serial — paper out, cover open, offline — never guessed. @vhidvz
+- A connection check that opens a printer without printing, and a validated network address before saving. @vhidvz
+- The Ink & Brass console: dashboard, printers, jobs, allowed sites, settings and guide, Persian-first with English. @vhidvz
+- A self-ticking getting-started checklist, toasts, weak-GPU fx-lite mode and a mirrored RTL layout. @vhidvz
+- An optional Argon2id console password with an idle auto-lock; printing stays available while locked. @vhidvz
+- Durable job history with an in-flight state, rebuilt idempotency and origin/width warnings. @vhidvz
+- Settings backup, restore and two reset scopes that never silently lose printers or sites. @vhidvz
+- A hash-free diagnostics bundle and a daily log kept for seven days. @vhidvz
+- Add to the applications menu from the AppImage, and remove exactly those files. @vhidvz
+- The port can be changed and applied in place, so a busy port is repairable without quitting. @vhidvz
+- Linux arm64 in CI and releases, and a headless smoke suite on all three systems. @vhidvz
+
+### Changed
+
+- The console is rebuilt on the Ledger POS design system; the light theme is gone. @vhidvz
+- Windows ships the NSIS installer only, per user and without elevation. @vhidvz
+- Settings moved to schema 1, with a one-time notice and a preserved 0.1 backup. @vhidvz
+- The HTTP settings body is the editable input only, so a dev client cannot set a password hash. @vhidvz
+
+### Fixed
+
+- A failed print no longer blocks a retry with the same job id. @vhidvz
+- An interrupted job is visible as failed after a restart instead of vanishing. @vhidvz
+- Autostart follows the installed copy and the switch, every start. @vhidvz
+- A reset or restore that changes the port moves the listener with it, so the API keeps answering. @vhidvz
+- The update dialog is reachable again, with its notes, progress and failure branch. @vhidvz
+- A connection check waits for the printer's current job instead of writing into its raster. @vhidvz
+
 ## [0.1.0] - 2026-12-01
 
 ### Added

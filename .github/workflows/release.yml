@@ -1,7 +1,8 @@
 # Release pipeline.
-#   - A v*.*.* tag: build Windows (NSIS, MSI) and Linux (AppImage, deb, rpm) and attach them to a
-#     DRAFT GitHub release. Publish it by hand after a look.
-#   - workflow_dispatch: the same builds, uploaded as workflow artifacts to inspect before tagging.
+#   - A v*.*.* tag: verify, then build Windows (NSIS) and Linux x64/arm64 (AppImage, deb, rpm),
+#     signed for the updater, and attach them with latest.json to a DRAFT GitHub release whose text
+#     is the CHANGELOG section. Publish it by hand after a look.
+#   - workflow_dispatch: the same verify and build, uploaded as workflow artifacts, no release.
 name: release
 
 on:
@@ -17,19 +18,54 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # linuxdeploy's strip breaks on newer ELF sections (the same as Ledger POS).
+  # linuxdeploy's strip breaks on newer ELF sections.
   NO_STRIP: 'true'
 
 jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
+            libayatana-appindicator3-dev libssl-dev libxdo-dev
+      - run: pnpm install --frozen-lockfile
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            node scripts/release.mjs --check-tag "$GITHUB_REF_NAME"
+          else
+            node scripts/release.mjs --check
+          fi
+      - run: node --test scripts/*.spec.mjs
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: pnpm generate
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-22.04
+            name: linux-x64
+          - os: ubuntu-22.04-arm
+            name: linux-arm64
           - os: windows-latest
             name: windows
-          - os: ubuntu-22.04 # older glibc: the AppImage runs on more distributions
-            name: linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,25 +79,50 @@ jobs:
         with:
           workspaces: src-tauri
       - name: System libraries
-        if: runner.os == 'Linux'
+        if: startsWith(runner.os, 'Linux')
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
             libayatana-appindicator3-dev libssl-dev libxdo-dev patchelf file
       - run: pnpm install --frozen-lockfile
       - run: pnpm generate
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Release text
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          {
+            echo 'NOTES<<__RELEASE_NOTES__'
+            node scripts/release.mjs --notes "${GITHUB_REF_NAME#v}"
+            echo '__RELEASE_NOTES__'
+          } >> "$GITHUB_ENV"
       - name: Build (attached to the draft release on a tag)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tauriScript: pnpm exec tauri
+          # The bundler's downloads from GitHub's CDN sometimes answer with an error page; a retry
+          # keeps cargo's work and repeats the bundling and each asset upload.
+          retryAttempts: 2
+          updaterJsonPreferNsis: true
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: ${{ github.ref_type == 'tag' && format('Thermal Printer {0}', github.ref_name) || '' }}
-          releaseBody: 'See CHANGELOG.md.'
+          releaseBody: ${{ env.NOTES }}
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+      # A bundled libwayland breaks the window on a newer host Mesa, and an AppRun that is not a
+      # program stops the AppImage from starting. The release is a draft, so a red run here means:
+      # do not publish it.
+      - name: Check the AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract >/dev/null
+          node scripts/check-appimage.mjs squashfs-root
       - name: Upload bundles (manual runs)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -69,9 +130,35 @@ jobs:
           name: thermal-printer-${{ matrix.name }}
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
           if-no-files-found: error
           retention-days: 14
+
+  updater-json:
+    # A matrix of separate jobs can overwrite latest.json; the release is only publishable when all
+    # three platforms are present in it.
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Every platform is in latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" -p latest.json -D .
+          node -e '
+            const json = require("./latest.json");
+            const want = ["linux-x86_64", "linux-aarch64", "windows-x86_64"];
+            const missing = want.filter((key) => !json.platforms?.[key]?.url || !json.platforms?.[key]?.signature);
+            if (missing.length) {
+              console.error("latest.json is missing: " + missing.join(", "));
+              process.exit(1);
+            }
+            console.log("ok latest.json carries every platform");
+          '

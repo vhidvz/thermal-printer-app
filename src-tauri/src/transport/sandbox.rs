@@ -18,9 +18,12 @@ impl Sandbox {
 #[async_trait::async_trait]
 impl Transport for Sandbox {
     async fn send(&self, bytes: &[u8], bitmap: &Bitmap) -> Result<Delivery, TransportError> {
-        tokio::fs::create_dir_all(&self.dir)
-            .await
-            .map_err(|e| TransportError::failed(&format!("creating the sandbox folder {}", self.dir.display()), e))?;
+        tokio::fs::create_dir_all(&self.dir).await.map_err(|e| {
+            TransportError::failed(
+                &format!("creating the sandbox folder {}", self.dir.display()),
+                e,
+            )
+        })?;
         // A timestamp keeps the folder in print order; the random suffix keeps two jobs in one
         // millisecond apart.
         let stem = format!(
@@ -29,12 +32,16 @@ impl Transport for Sandbox {
             &uuid::Uuid::new_v4().simple().to_string()[..6]
         );
         let bin = self.dir.join(format!("{stem}.bin"));
-        tokio::fs::write(&bin, bytes).await.map_err(|e| TransportError::failed(&format!("writing {}", bin.display()), e))?;
+        tokio::fs::write(&bin, bytes)
+            .await
+            .map_err(|e| TransportError::failed(&format!("writing {}", bin.display()), e))?;
         let png = bin.with_extension("png");
         tokio::fs::write(&png, bitmap.to_png())
             .await
             .map_err(|e| TransportError::failed(&format!("writing {}", png.display()), e))?;
-        Ok(Delivery::Sandboxed { path: bin.display().to_string() })
+        Ok(Delivery::Sandboxed {
+            path: bin.display().to_string(),
+        })
     }
 }
 
@@ -47,8 +54,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut bitmap = Bitmap::blank(16, 2);
         bitmap.set(3, 1);
-        let delivery = Sandbox::new(dir.path().join("jobs")).send(b"\x1b@hello", &bitmap).await.unwrap();
-        let Delivery::Sandboxed { path } = delivery else { panic!("not sandboxed: {delivery:?}") };
+        let delivery = Sandbox::new(dir.path().join("jobs"))
+            .send(b"\x1b@hello", &bitmap)
+            .await
+            .unwrap();
+        let Delivery::Sandboxed { path } = delivery else {
+            panic!("not sandboxed: {delivery:?}")
+        };
         let bin = PathBuf::from(&path);
         assert_eq!(std::fs::read(&bin).unwrap(), b"\x1b@hello");
         let preview = image::open(bin.with_extension("png")).unwrap();

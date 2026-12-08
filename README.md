@@ -1,39 +1,60 @@
-# Thermal Printer (چاپگر حرارتی)
+# Thermal Printer
 
-Prints a web page's receipt on the shop's **thermal printer** with one press — no print dialog, and Persian
-text exactly as the browser drew it. The page renders the receipt as a PNG and sends it to this app's
-**local REST API**; the app turns the pixels into ESC/POS raster commands and sends them to the printer.
+Print a web page's receipt on the shop's **thermal printer** with one press — no print dialog, and
+Persian text exactly as the browser drew it. The page renders the receipt as a PNG and sends it to
+this app's **local REST API**; the app turns the pixels into ESC/POS raster commands and sends them
+to the printer.
 
-Built for Landau's counter sale, and works for any web page you allow. Most shops run **Windows with a USB
-printer**: that path goes through the Windows print spooler in RAW mode, so any ESC/POS printer installed in
-Windows works (Xprinter, Sewoo, Bixolon, Epson TM and their kin).
+Built for Landau's counter sale and usable by any web page you allow. Most shops run **Windows with a
+USB printer**: that path goes through the Windows print spooler in RAW mode, so any ESC/POS printer
+installed in Windows works (Xprinter, Sewoo, Bixolon, Epson TM and their kin). On Linux the AppImage
+adds itself to the menu; the same API also runs headless as `printd`.
+
+## What 1.0 brings
+
+- A console in the **Ledger POS** design language: dashboard, printers, jobs, allowed sites, settings
+  and a guide, Persian-first with English.
+- **Signed in-app updates** that wait for a quiet queue and keep the previous AppImage.
+- **Serial printers** (`COM3`, `/dev/ttyUSB0`, `/dev/ttyACM0`) with speed and flow control.
+- **The printer's real state** — paper out, cover open, offline — over network and serial.
+- An optional **console password** and an idle auto-lock; printing never waits on it.
+- Windows x64, Linux x64 and **Linux arm64** (Raspberry-Pi-class counters).
 
 ## Install
 
-Download the installer for your system from the
-[GitHub releases](https://github.com/vhidvz/thermal-printer-app/releases): `.exe` or `.msi` for Windows,
-`.AppImage`, `.deb` or `.rpm` for Linux. The app starts at login and lives in the tray; closing its window keeps
-it printing.
+Download the file for your system from the
+[GitHub releases](https://github.com/vhidvz/thermal-printer-app/releases) — `setup.exe` for Windows,
+`.AppImage`, `.deb` or `.rpm` for Linux.
 
-1. Connect the USB printer and install its driver in Windows.
+- **Windows:** run the NSIS installer. It installs per user, starts at login and waits in the tray.
+- **Linux, AppImage (recommended):** make it executable and open it, then **Settings → Add to the
+  applications menu**. From then on launch *Thermal Printer* from the menu; autostart follows that
+  copy.
+- **Linux, deb/rpm:** install with the package manager; it writes the menu entry itself. Updates for
+  these builds come from the package manager, not from inside the app.
+
+1. Connect the USB printer (install its driver on Windows).
 2. Open **Printers**, choose it, and set the paper width: 58 mm (384 dots) or 80 mm (576 dots).
-3. Press **Print the test page**, then **Print a Persian sample**.
-4. The first time a site such as landau.ir prints, Chrome may ask whether it may reach devices on the local
-   network — choose **Allow**.
+3. Press **Test page**, then **Persian sample**.
+4. The first time a site prints, Chrome asks whether it may reach devices on the local network —
+   choose **Allow**.
 
 ## The API
 
-It listens on `http://127.0.0.1:14380` (127.0.0.1 only; the port is a setting). OpenAPI and a try-it page:
-`http://127.0.0.1:14380/api/docs`.
+It listens on `http://127.0.0.1:14380` (127.0.0.1 only; the port is a setting). OpenAPI and a try-it
+page: `http://127.0.0.1:14380/api/docs`.
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/health` | `{ ok, version, printer, printers, default_printer, ready, problem }` — where a print would go |
+| `GET /api/v1/health` | version, uptime, where a print would go, and the last known state per printer |
 | `POST /api/v1/print` | prints a PNG; answers the job record |
-| `POST /api/v1/test` | prints the drawn test page (on `printer`, else the default) |
+| `POST /api/v1/test` | prints the drawn test page |
 | `GET /api/v1/printers` | the printers this machine offers |
-| `GET /api/v1/jobs?limit=` | recent jobs, newest first |
-| `GET`, `PUT /api/v1/settings` | the settings — from the app's own window only |
+| `GET /api/v1/printers/status` | the configured printers' state |
+| `POST /api/v1/printers/test` | opens a printer without printing (console only) |
+| `GET /api/v1/jobs?limit=` | recent jobs, newest first; `DELETE` clears (console only) |
+| `GET`, `PUT /api/v1/settings` | settings; the console's own window only |
+| `GET /api/v1/diagnostics` | the support bundle (console only) |
 
 ```js
 const res = await fetch('http://127.0.0.1:14380/api/v1/print', {
@@ -41,61 +62,70 @@ const res = await fetch('http://127.0.0.1:14380/api/v1/print', {
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify({
     image: canvas.toDataURL('image/png'), // the receipt, drawn at the paper's width
-    job_id: 'C-140509-7F3K',              // repeated within 10 minutes: answers the first job, prints nothing
-    drawer: true,                         // optional: open the cash drawer wired to the printer
+    job_id: 'C-140509-7F3K',              // repeated within 10 minutes: answers the first job
+    drawer: true,                         // optional: open the cash drawer
   }),
 })
 const job = await res.json()
 ```
 
-```sh
-curl -H 'content-type: application/json' \
-  -d "{\"image\":\"$(base64 -w0 receipt.png)\"}" http://127.0.0.1:14380/api/v1/print
-```
-
-`POST /api/v1/print` takes `image` (base64 or a `data:image/png;base64,` URL) and, optionally, `printer` (a printer's name; the default when absent), `width_dots`,
-`mode` (`text` — a sharp threshold, the default — or `photo` — Floyd–Steinberg dithering), `threshold` (0–255),
-`cut` (`partial`, `full`, `none`), `drawer`, `copies` (1–5), `feed_lines` and `job_id`.
+`POST /api/v1/print` takes `image` (base64 or a `data:image/png;base64,` URL) and, optionally,
+`printer`, `width_dots`, `mode` (`text` or `photo`), `threshold`, `cut`, `drawer`, `copies` (1–5),
+`feed_lines` and `job_id`.
 
 **What the answer means.** `200` with `state`:
 
-- `SPOOLED` — the Windows spooler (or CUPS) accepted the job. Whether paper came out is the spooler's to know.
-- `SENT` — a device file or a network printer took every byte.
+- `SPOOLED` — the Windows spooler (or CUPS) accepted the job.
+- `SENT` — a device file, serial port or network printer took every byte.
 - `SANDBOXED` — written to the sandbox folder, with a preview PNG.
 
-`502` with `state: FAILED` and an `error` when the printer refused it. Nothing was attempted on `400`
-(`BAD_IMAGE`, `BAD_REQUEST`), `403` (`ORIGIN_NOT_ALLOWED`, `CONSOLE_ONLY`), `409` (`NO_PRINTER`), `413` (over
-5 MB) or `415` (not JSON). Every refusal is `{ code, error }`.
+`502` with `state: FAILED` and an `error` when the printer refused it. Nothing was attempted on `400`,
+`403`, `409`, `413` or `415`; every refusal is `{ code, error }`. A failed attempt may be retried with
+the same `job_id`; a successful one answers from the history for ten minutes, across restarts.
 
-**Who may print.** A web page may print only when its origin is on the list in **Settings** (by default
-`https://landau.ir`, `https://www.landau.ir` and `http://localhost:3105`). The server checks the `Origin` itself
-— CORS alone would still let a page send a `text/plain` request — and accepts only JSON. A local program that
-sends no `Origin` may print.
-
-## Two printers at once
-
-A shop may run several printers, as it may run two card readers — one at the counter, one in the store room. Each is
-added under **Printers** with a name a page asks for (`a-z`, `0-9`, `-`, such as `counter` or `kitchen`), a label and its
-paper width; one of them is the default. A print names its printer with `"printer": "kitchen"`; one that names none goes to
-the default, and an unknown name answers `404` (`NO_SUCH_PRINTER`) and prints nothing. Each printer has its own queue, so
-two printers print at the same time while each keeps its own jobs in order. A `job_id` is remembered across all printers.
-Settings from version 0.1, with a single printer, become one printer named `default`.
+**Who may print.** A web page may print only when its origin is on the list under **Allowed sites**
+(by default `https://landau.ir`, `https://www.landau.ir` and `http://localhost:3105`). The server
+checks the `Origin` itself, and accepts only JSON. A local program that sends no `Origin` may print.
 
 ## Connections
 
 | Connection | Name to enter | Answer |
 | --- | --- | --- |
 | Printer installed in Windows | its Windows name | `SPOOLED` |
-| CUPS queue (Linux, macOS) | the queue name | `SPOOLED` |
+| CUPS queue (Linux) | the queue name | `SPOOLED` |
 | Device file | `/dev/usb/lp0` | `SENT` |
+| Serial | `COM3`, `/dev/ttyUSB0`, `/dev/ttyACM0` | `SENT` |
 | Network printer | `192.168.1.50:9100` | `SENT` |
 | Sandbox folder | a folder, or empty for the default | `SANDBOXED` |
+
+A serial printer defaults to 9600 8N1 with XON/XOFF and DTR/RTS asserted; both the speed and the flow
+are settings. Paper and cover state are read over network and serial; a spooler, a CUPS queue and a
+device file report **unknown** rather than a guess.
+
+## Several printers
+
+A shop may run two printers — one at the counter, one in the store room. Each is added with a name a
+page asks for (`a-z`, `0-9`, `-`, such as `counter` or `kitchen`), a label and its paper width; one is
+the default. A print names its printer with `"printer": "kitchen"`; one that names none goes to the
+default. Each printer has its own queue, so two print at once while each keeps its jobs in order.
+
+## Updating
+
+Updates are signed, come from GitHub, and are installed from **Settings → Updates**. The app waits
+for the current receipt to finish, keeps the previous AppImage beside the file (`.previous`), installs
+and restarts. If the new version will not start, launch the `.previous` copy and reinstall. A `.deb`
+or `.rpm` install updates through the package manager; the app only announces the version.
 
 ## Headless
 
 `printd` runs the same API with no window, for a terminal or a systemd user service:
-`printd --settings /path/to/settings.json`. The desktop app keeps its settings in
-`<config dir>/thermal-printer/settings.json`.
+
+```sh
+printd --settings /path/to/settings.json
+```
+
+The desktop app keeps its settings in `<config dir>/thermal-printer/settings.json`, its job history in
+`jobs.json` beside it, and a daily log in `logs/`.
 
 ## Build from source
 
@@ -105,10 +135,37 @@ Node 22, pnpm 10 and Rust, plus the [Tauri prerequisites](https://v2.tauri.app/s
 pnpm install
 pnpm tauri dev          # the app, with the console on http://127.0.0.1:14381
 cargo test --manifest-path src-tauri/Cargo.toml
+node --test scripts/*.spec.mjs
+node scripts/smoke.mjs  # the headless API contract, no hardware
+node scripts/simulate.mjs  # a fake ESC/POS printer over a socket and a PTY
 pnpm tauri build        # installers in src-tauri/target/release/bundle
 ```
 
-Releases: push a `vX.Y.Z` tag; `.github/workflows/release.yml` builds every installer into a draft release.
+The release needs the updater signing key: generate it with `pnpm tauri signer generate`, keep the
+private key out of the repo, and add `TAURI_SIGNING_PRIVATE_KEY` (contents) and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as repository secrets. Losing that key means installed copies can
+no longer be updated.
+
+Releases: push a `vX.Y.Z` tag; the workflow builds every installer into a draft release and checks
+that `latest.json` carries all three platforms.
+
+## Troubleshooting
+
+- **The API is offline and the port is taken** — set another port and press **Apply now**; the
+  console works even while the API cannot bind.
+- **A site is refused** — add its origin under **Allowed sites**; the refusal carries
+  `ORIGIN_NOT_ALLOWED`.
+- **Settings were corrupt** — a `settings.json.broken-<stamp>` copy is kept and defaults are used
+  until you save.
+- **Password forgotten** — remove the `auth` block from `settings.json` and restart; the lock deters a
+  passer-by, it is not encryption.
+- **No paper / cover open / offline** — the printer card shows the state when the printer answers.
+- **Nothing prints after Windows sleep** — reconnect the printer or restart Windows; the COM port can
+  disappear.
+
+## Design
+
+The 1.0 design, including the decisions and their reasons, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 

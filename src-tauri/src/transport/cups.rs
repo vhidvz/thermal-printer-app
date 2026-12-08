@@ -12,7 +12,10 @@ pub struct Cups {
 
 impl Cups {
     pub fn new(queue: String) -> Self {
-        Cups { queue, program: PathBuf::from("lp") }
+        Cups {
+            queue,
+            program: PathBuf::from("lp"),
+        }
     }
 
     /// Uses `program` in place of `lp` — tests stand a script in for CUPS.
@@ -24,8 +27,8 @@ impl Cups {
 #[async_trait::async_trait]
 impl Transport for Cups {
     async fn send(&self, bytes: &[u8], _bitmap: &Bitmap) -> Result<Delivery, TransportError> {
-        use tokio::io::AsyncWriteExt;
         use std::process::Stdio;
+        use tokio::io::AsyncWriteExt;
         let queue = &self.queue;
         let mut child = tokio::process::Command::new(&self.program)
             .args(["-d", queue, "-o", "raw"])
@@ -33,17 +36,17 @@ impl Transport for Cups {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| TransportError::failed(&format!("starting lp for the CUPS queue \"{queue}\""), e))?;
+            .map_err(|e| {
+                TransportError::failed(&format!("starting lp for the CUPS queue \"{queue}\""), e)
+            })?;
         let mut stdin = child.stdin.take().expect("stdin was piped");
-        stdin
-            .write_all(bytes)
-            .await
-            .map_err(|e| TransportError::failed(&format!("handing the job to the CUPS queue \"{queue}\""), e))?;
+        stdin.write_all(bytes).await.map_err(|e| {
+            TransportError::failed(&format!("handing the job to the CUPS queue \"{queue}\""), e)
+        })?;
         drop(stdin);
-        let out = child
-            .wait_with_output()
-            .await
-            .map_err(|e| TransportError::failed(&format!("waiting for lp on the CUPS queue \"{queue}\""), e))?;
+        let out = child.wait_with_output().await.map_err(|e| {
+            TransportError::failed(&format!("waiting for lp on the CUPS queue \"{queue}\""), e)
+        })?;
         if out.status.success() {
             Ok(Delivery::Spooled)
         } else {
@@ -69,13 +72,22 @@ pub async fn discover() -> Vec<PrinterInfo> {
             .unwrap_or_default()
     };
     let default = run(&["-d"]).await;
-    let default = default.rsplit(':').next().map(str::trim).unwrap_or_default().to_string();
+    let default = default
+        .rsplit(':')
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
     run(&["-e"])
         .await
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|name| PrinterInfo { kind: TransportKind::CupsRaw, name: name.to_string(), is_default: name == default })
+        .map(|name| PrinterInfo {
+            kind: TransportKind::CupsRaw,
+            name: name.to_string(),
+            is_default: name == default,
+        })
         .collect()
 }
 
@@ -105,8 +117,16 @@ mod tests {
         let cups = Cups::with_program("shop".into(), fake_lp(dir.path(), 0));
         let delivery = cups.send(b"\x1b@raw", &Bitmap::blank(8, 1)).await.unwrap();
         assert_eq!(delivery, Delivery::Spooled);
-        assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap().trim(), "-d shop -o raw");
-        assert_eq!(std::fs::read(dir.path().join("stdin")).unwrap(), b"\x1b@raw");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("args"))
+                .unwrap()
+                .trim(),
+            "-d shop -o raw"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("stdin")).unwrap(),
+            b"\x1b@raw"
+        );
     }
 
     #[tokio::test]
