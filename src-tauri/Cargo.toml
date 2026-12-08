@@ -20,6 +20,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 
 serde = { version = "1", features = ["derive"] }
+semver = "1"
 argon2 = "0.5"
 serialport = "4"
 tracing-appender = "0.2"

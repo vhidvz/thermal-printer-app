@@ -92,6 +92,57 @@ fn emit(app: &AppHandle, step: &str, state: &str, message: impl Into<String>) {
     );
 }
 
+/// One check gets this long before the link counts as down. A reset connection fails at once; a
+/// link that only hangs is what this bound exists for.
+pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The install keeps no total limit — the release is 90 MB and can legitimately take minutes on a
+/// slow link — but a connection that never opens, or one that stops moving, still has to give up.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A short link failure is the ordinary case on a network that resets connections, so one attempt
+/// per six hours would mean finding out the next morning. These pauses stay well inside the
+/// console's own patience.
+pub const CHECK_PAUSES: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(8),
+];
+
+/// Runs `attempt` until it succeeds or the pauses run out, and returns the last failure.
+pub async fn with_retries<T, E, F, Fut>(
+    pauses: &[std::time::Duration],
+    mut attempt: F,
+) -> Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let mut last = match attempt().await {
+        Ok(value) => return Ok(value),
+        Err(e) => e,
+    };
+    for pause in pauses {
+        tokio::time::sleep(*pause).await;
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// One check, bounded in time; the caller decides how many times to try.
+async fn check_once(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    app.updater_builder()
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .map_err(|e| format!("the updater is not configured: {e}"))?
+        .check()
+        .await
+        .map_err(|e| format!("the update could not be checked: {e}"))
+}
+
 /// Asks GitHub for the newest release; also records when it was asked. `manual` offers a version
 /// the operator dismissed earlier.
 pub async fn check_for(
@@ -102,12 +153,14 @@ pub async fn check_for(
     if !manual && !state.settings.read().expect("settings lock").update.auto {
         return Ok(None);
     }
-    let update = app
-        .updater()
-        .map_err(|e| format!("the updater is not configured: {e}"))?
-        .check()
-        .await
-        .map_err(|e| format!("the update could not be checked: {e}"))?;
+    // A person watching a button gets one retry, not the automatic check's patience: the console
+    // is honest about failing rather than holding the button for another two timeouts.
+    let pauses = if manual {
+        &CHECK_PAUSES[..1]
+    } else {
+        &CHECK_PAUSES
+    };
+    let update = with_retries(pauses, || check_once(app)).await?;
 
     let dismissed = {
         let mut settings = state.settings.read().expect("settings lock").clone();
@@ -141,13 +194,22 @@ pub async fn install(app: &AppHandle, state: &Shared) -> Result<(), String> {
         cfg!(debug_assertions),
     );
     install_guard(kind)?;
-    let update = app
-        .updater()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("no update is available")?;
+    // The same client downloads the release, so it is bounded per connection rather than in total:
+    // a 90 MB artifact over a slow link is normal, a connection that never opens is not.
+    let updater = app
+        .updater_builder()
+        .configure_client(|client| {
+            client
+                .connect_timeout(CONNECT_TIMEOUT)
+                .read_timeout(READ_TIMEOUT)
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = with_retries(&CHECK_PAUSES, || async {
+        updater.check().await.map_err(|e| e.to_string())
+    })
+    .await?
+    .ok_or("no update is available")?;
     emit(app, "queue", "running", "waiting for the printer to finish");
     if !state
         .jobs
@@ -177,9 +239,10 @@ pub async fn install(app: &AppHandle, state: &Shared) -> Result<(), String> {
     app.restart();
 }
 
-/// The tray's check: tell the console an update exists, and never bother a person with a failure.
+/// The tray's check: a person clicked it, so it always asks — the automatic-check switch and a
+/// dismissed version do not silence an explicit request — and a failure stays out of their way.
 pub async fn notify_if_available(app: AppHandle, state: Shared) {
-    match check_for(&app, &state, false).await {
+    match check_for(&app, &state, true).await {
         Ok(Some(info)) => {
             let _ = app.emit("update://available", info);
         }
@@ -260,6 +323,62 @@ mod tests {
         std::fs::write(&image, b"the running version").unwrap();
         let kept = keep_previous(&image).unwrap();
         assert_eq!(std::fs::read(&kept).unwrap(), b"the running version");
+    }
+
+    #[tokio::test]
+    async fn a_reset_connection_is_tried_again_instead_of_waiting_for_the_next_hour() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+
+        let result: Result<&str, &str> = with_retries(
+            &[std::time::Duration::ZERO, std::time::Duration::ZERO],
+            || {
+                let counter = counter.clone();
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) < 2 {
+                        Err("connection reset by peer")
+                    } else {
+                        Ok("checked")
+                    }
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(result, Ok("checked"));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failure_that_never_clears_reports_its_last_attempt() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+
+        let result: Result<(), usize> = with_retries(
+            &[std::time::Duration::ZERO, std::time::Duration::ZERO],
+            || {
+                let counter = counter.clone();
+                async move { Err(counter.fetch_add(1, Ordering::SeqCst) + 1) }
+            },
+        )
+        .await;
+
+        assert_eq!(
+            result,
+            Err(3),
+            "every attempt ran and the last error is the answer"
+        );
+    }
+
+    #[test]
+    fn a_check_is_bounded_and_then_tried_a_few_times() {
+        assert_eq!(CHECK_TIMEOUT.as_secs(), 30);
+        assert_eq!(CHECK_PAUSES.len(), 2);
+        assert!(CHECK_PAUSES.iter().all(|pause| pause.as_secs() > 0));
     }
 
     #[test]

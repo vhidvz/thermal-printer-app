@@ -55,6 +55,18 @@ export function useUpdates() {
     }
   }
 
+  /**
+   * The tray's check runs in Rust and announces what it found; without this listener a found
+   * update never reaches the console, so the tray item looks dead.
+   */
+  async function watchAvailable() {
+    if (!inTauri()) return () => {}
+    const { listen } = await import('@tauri-apps/api/event')
+    return listen<UpdateInfo>('update://available', (event) => {
+      info.value = event.payload
+    })
+  }
+
   async function dismiss() {
     if (!info.value) return
     try {
@@ -74,5 +86,5 @@ export function useUpdates() {
     }
   }
 
-  return { info, checking, busy, progress, error, check, install, dismiss, openRelease }
+  return { info, checking, busy, progress, error, check, install, dismiss, openRelease, watchAvailable }
 }

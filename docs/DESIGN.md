@@ -129,6 +129,17 @@ this app has no service to supervise, and Tauri's updater is signed, cross-platf
 Ledger's engine is read for its *lessons* (never leave a changed-but-unusable install; keep the
 previous copy; tell the operator each step), which the design carries over.
 
+**A newer download *is* the update.** An AppImage is a single file, so a person who downloaded a
+release has already done the only expensive step; running it must make it the installed copy, or the
+app asks for the same download twice. At start the running image is compared with the installed one —
+by the version recorded beside it, and by the files' age for an install that predates the record —
+and an older copy is replaced through a staging file, the previous image kept as `.previous` and the
+launcher rewritten. A build older than the installed one is left alone — once the installed version is
+recorded beside the copy, which every launch of the installed app does — so re-running last month's
+file does not downgrade the app. A check that fails on a reset connection is retried a few times under
+a bounded timeout: on a network that resets connections, one silent attempt per six hours is a way to
+never hear about a release.
+
 ## 6. The design
 
 ### 6.1 Product shape

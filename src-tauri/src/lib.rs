@@ -130,6 +130,49 @@ fn show_console(app: &AppHandle) {
     }
 }
 
+/// A downloaded AppImage that a person starts becomes the installed copy when it is newer, so the
+/// next launch from the menu is that build. The file is already here; asking for a second download
+/// of the same version is the one thing that makes an update feel broken.
+fn adopt_running_copy() {
+    use semver::Version;
+    let running = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|path| !path.trim().is_empty());
+    let Some(running) = running else {
+        return;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let Ok(version) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    match crate::install::adopt(&home, std::path::Path::new(&running), &version) {
+        Ok(crate::install::Adoption::Updated { from, to }) => tracing::info!(
+            "the installed copy now holds {to} (was {})",
+            from.map_or_else(|| "unknown".to_string(), |from| from.to_string())
+        ),
+        Ok(crate::install::Adoption::None) => {}
+        Err(e) => tracing::warn!("the installed copy was not updated: {e}"),
+    }
+}
+
+/// The window a person is looking at is still the build the newer copy replaced, so say it once:
+/// the installed app now holds a newer version, and one restart switches to it.
+fn announce_updated_install(app: &AppHandle) {
+    use semver::Version;
+    use tauri::Emitter;
+    let (Some(home), Ok(version)) = (dirs::home_dir(), Version::parse(env!("CARGO_PKG_VERSION")))
+    else {
+        return;
+    };
+    if let Some(installed) = crate::install::installed_version(&home) {
+        if installed > version {
+            let _ = app.emit("install://updated", installed.to_string());
+        }
+    }
+}
+
 /// The tray's test page goes to every printer, so a shop with two can see which is which.
 fn print_test_page(state: Shared) {
     tauri::async_runtime::spawn(async move {
@@ -174,9 +217,14 @@ pub fn run() {
     let state = state::build(&settings_path);
     let started_hidden = std::env::args().any(|a| a == "--hidden");
 
+    // Before anything takes the single-instance name: a newer downloaded copy replaces the
+    // installed one even when an older instance is still running (it keeps the file it mapped).
+    adopt_running_copy();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_console(app)
+            show_console(app);
+            announce_updated_install(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A newer AppImage you run installs itself over the installed copy, keeping `.previous`; no second download. @vhidvz
+
+### Fixed
+
+- A reset connection is no longer one silent check per six hours: three bounded tries, and Settings shows the failure. @vhidvz
+- The tray's Check for updates reaches the console and asks even when the automatic check is off. @vhidvz
+- A running older window says once that a newer copy replaced the installed app, and how to switch. @vhidvz
+
 ## [1.0.1] - 2026-12-08
 
 ### Changed
