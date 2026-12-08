@@ -1,6 +1,6 @@
 {
   "name": "thermal-printer-app",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Thermal Printer — prints a web page's receipt image on a thermal printer over a local REST API",
   "author": "Vahid V. <vhid.vz@gmail.com>",
   "license": "MIT",
