@@ -259,14 +259,19 @@ fn rebuild_icon_cache_with(icon: &Path, tool: &str) {
     }
 }
 
-/// Deletes exactly the copy, the launcher, the icon and the recorded version.
+/// Deletes exactly the copy, the launcher, the icon and the recorded version, and keeps the icon
+/// cache from naming them.
 pub fn remove(home: &Path) -> Result<MenuInstall, String> {
     let (image, desktop, icon) = paths(home);
-    for path in [image, desktop, icon, version_path(home)] {
+    let version = version_path(home);
+    for path in [&image, &desktop, &icon, &version] {
         if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
+    // The cache still names the icon this call deleted, so a lookup would answer with a path that
+    // is gone. Rebuild it the way an install does, so the theme keeps telling the truth.
+    rebuild_icon_cache(&icon);
     Ok(status(home))
 }
 
@@ -413,6 +418,37 @@ mod tests {
             assert!(!path.exists(), "{} still exists", path.display());
         }
         assert!(unrelated.exists());
+    }
+
+    /// The cache must not keep naming an icon whose file `remove` deleted: a lookup would answer
+    /// with a path that is no longer there.
+    #[test]
+    fn remove_leaves_no_icon_in_the_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let image = appimage(home.path());
+        apply(home.path(), &image, &v("1.0.1")).unwrap();
+        let (_, _, icon) = paths(home.path());
+        let cache = icon
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("icon-theme.cache");
+        // The cache an install leaves on a machine that has the tool. Seeding it keeps the test
+        // discriminating where the tool is missing, since then the install writes no cache at all.
+        std::fs::write(&cache, b"io.vhidvz.thermalprinter").unwrap();
+
+        remove(home.path()).unwrap();
+
+        match std::fs::read(&cache) {
+            Ok(bytes) => assert!(
+                !String::from_utf8_lossy(&bytes).contains("io.vhidvz.thermalprinter"),
+                "the cache still names the removed icon"
+            ),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+        }
     }
 
     #[test]
