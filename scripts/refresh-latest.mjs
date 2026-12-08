@@ -33,7 +33,10 @@ export function build(dir, { repo, tag, version, notes }) {
       url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(asset)}`,
     }
   }
-  const missing = ['linux-x86_64', 'linux-aarch64', 'windows-x86_64'].filter((key) => !platforms[key])
+  // The platforms a release must carry; an arm64 asset is still keyed if one is ever uploaded,
+  // but it stopped being required when the arm build was dropped (docs/DESIGN.md §8).
+  const required = ['linux-x86_64', 'windows-x86_64']
+  const missing = required.filter((key) => !platforms[key])
   if (missing.length) throw new Error(`no signature for: ${missing.join(', ')}`)
   return { version, notes, pub_date: new Date().toISOString(), platforms }
 }

@@ -78,6 +78,21 @@ test('latest.json is built from the uploaded signatures with release URLs', (t) 
   )
 })
 
+test('a release without an arm64 signature still builds a manifest', (t) => {
+  // 1.0.3 dropped the arm build; the manifest must not wait for a signature that is never uploaded.
+  const dir = scratch(t, {
+    'Thermal.Printer_1.0.3_amd64.AppImage.sig': 'sig-x64',
+    'Thermal.Printer_1.0.3_x64-setup.exe.sig': 'sig-win',
+  })
+  const manifest = build(dir, {
+    repo: 'vhidvz/thermal-printer-app',
+    tag: 'v1.0.3',
+    version: '1.0.3',
+    notes: 'notes',
+  })
+  assert.deepEqual(Object.keys(manifest.platforms), ['linux-x86_64', 'windows-x86_64'])
+})
+
 test('refresh writes the manifest and a platform with no signature is refused', (t) => {
   const complete = scratch(t, {
     'app_amd64.AppImage.sig': 'a',
