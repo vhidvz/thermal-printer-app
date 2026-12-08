@@ -1,6 +1,8 @@
 //! A printer device file, such as `/dev/usb/lp0` on Linux: open for writing, write every byte.
 
-use super::{Delivery, PrinterInfo, Transport, TransportError, TransportKind};
+use super::{Delivery, Transport, TransportError};
+#[cfg(not(windows))]
+use super::{PrinterInfo, TransportKind};
 use crate::raster::Bitmap;
 use std::path::PathBuf;
 

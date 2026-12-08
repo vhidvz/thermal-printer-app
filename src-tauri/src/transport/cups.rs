@@ -1,7 +1,9 @@
 //! A CUPS queue on Linux or macOS: `lp -d <queue> -o raw` with the job on standard input, so CUPS
 //! passes the bytes through untouched.
 
-use super::{Delivery, PrinterInfo, Transport, TransportError, TransportKind};
+use super::{Delivery, Transport, TransportError};
+#[cfg(not(windows))]
+use super::{PrinterInfo, TransportKind};
 use crate::raster::Bitmap;
 use std::path::PathBuf;
 
