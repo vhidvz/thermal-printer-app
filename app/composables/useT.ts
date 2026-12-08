@@ -82,6 +82,7 @@ const fa = {
   lastChecked: 'آخرین بررسی',
   neverChecked: 'هرگز',
   updateAvailable: 'نسخهٔ تازه آماده است',
+  installUpdate: 'همین حالا به‌روزرسانی کن',
   checkNow: 'بررسی کن',
   // printers
   printersLede: 'هر چاپگر با یک نام که صفحه صدا می‌زند، صف خودش و عرض کاغذ خودش.',
@@ -188,6 +189,13 @@ const fa = {
   SENT: 'به چاپگر فرستاده شد',
   SANDBOXED: 'در پوشهٔ آزمایشی',
   FAILED: 'چاپ نشد',
+  // connections
+  'windows-spooler': 'چاپگر نصب‌شده در ویندوز',
+  'cups-raw': 'صف CUPS',
+  device: 'فایل دستگاه',
+  serial: 'سریال',
+  network: 'شبکه (۹۱۰۰)',
+  sandbox: 'پوشهٔ آزمایشی',
 }
 
 type Key = keyof typeof fa
@@ -267,6 +275,7 @@ const en: Record<Key, string> = {
   lastChecked: 'Last checked',
   neverChecked: 'Never',
   updateAvailable: 'A new version is ready',
+  installUpdate: 'Update now',
   checkNow: 'Check now',
   printersLede: 'Each printer has a name a page asks for, its own queue and its own paper width.',
   inUse: 'Printers in use',
@@ -368,6 +377,12 @@ const en: Record<Key, string> = {
   SENT: 'Sent to the printer',
   SANDBOXED: 'Kept in the sandbox',
   FAILED: 'Not printed',
+  'windows-spooler': 'Printer installed in Windows',
+  'cups-raw': 'CUPS queue',
+  device: 'Device file',
+  serial: 'Serial',
+  network: 'Network (9100)',
+  sandbox: 'Sandbox folder',
 }
 
 const lang = ref<Lang>('fa')
