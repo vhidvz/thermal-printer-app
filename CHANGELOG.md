@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Settings are one column, one section per row, instead of two on wide windows. @vhidvz
+- The console is English-only and LTR; Persian stays on the printed path. @vhidvz
+
+### Fixed
+
+- The generated index.html is no longer overwritten by a second prerender, removing the stray text at the page bottom. @vhidvz
+- The Linux menu entry carries a startup class and a high-resolution window icon, so the app list and GNOME show it. @vhidvz
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

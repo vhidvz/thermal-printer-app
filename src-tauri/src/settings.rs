@@ -208,7 +208,7 @@ pub struct Settings {
     pub cut: Cut,
     pub feed_lines: u8,
     pub autostart: bool,
-    /// The console's language: `fa` or `en`.
+    /// The console is English-only; the field is kept so an older `fa` settings file still loads.
     pub language: String,
     pub appearance: Appearance,
     /// The console password; absent when the console is open.
@@ -232,7 +232,7 @@ impl Default for Settings {
             cut: Cut::Partial,
             feed_lines: 4,
             autostart: true,
-            language: "fa".into(),
+            language: "en".into(),
             appearance: Appearance::default(),
             auth: None,
             update: UpdatePrefs::default(),

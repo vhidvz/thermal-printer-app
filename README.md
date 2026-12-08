@@ -13,7 +13,7 @@ adds itself to the menu; the same API also runs headless as `printd`.
 ## What 1.0 brings
 
 - A console in the **Ledger POS** design language: dashboard, printers, jobs, allowed sites, settings
-  and a guide, Persian-first with English.
+  and a guide — in English, while printed receipts keep the page's Persian text exactly as drawn.
 - **Signed in-app updates** that wait for a quiet queue and keep the previous AppImage.
 - **Serial printers** (`COM3`, `/dev/ttyUSB0`, `/dev/ttyACM0`) with speed and flow control.
 - **The printer's real state** — paper out, cover open, offline — over network and serial.

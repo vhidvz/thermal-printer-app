@@ -6,7 +6,7 @@
   >
     <div class="flex flex-wrap items-center justify-between gap-3">
       <span class="font-medium text-brass-300">
-        {{ lang === 'fa' ? 'تنظیمات از نسخهٔ پیشین به‌روز شد.' : 'Your settings were brought up to date.' }}
+        Your settings were brought up to date.
       </span>
       <button type="button" class="btn-ghost shrink-0 text-xs" @click="ack">{{ t('confirm') }}</button>
     </div>
@@ -26,7 +26,7 @@ interface MigrationNote {
   backup: string | null
 }
 
-const { t, lang } = useT()
+const { t } = useT()
 const note = ref<MigrationNote | null>(null)
 
 onMounted(async () => {
