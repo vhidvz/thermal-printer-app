@@ -6,7 +6,13 @@ export default defineNuxtConfig({
   compatibilityDate: '2026-08-01',
   ssr: false,
   devtools: { enabled: false },
-  css: ['@fontsource-variable/vazirmatn', '~/assets/css/main.css'],
+  css: [
+    '@fontsource-variable/vazirmatn',
+    '@fontsource-variable/fraunces',
+    '@fontsource-variable/space-grotesk',
+    '@fontsource-variable/jetbrains-mono',
+    '~/assets/css/main.css',
+  ],
   vite: {
     plugins: [tailwindcss()],
     clearScreen: false,
