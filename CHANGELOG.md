@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-08
+
 ### Changed
 
 - Settings are one column, one section per row, instead of two on wide windows. @vhidvz
@@ -64,5 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
 - The console lists every printer with its own test buttons and sets the default. @vhidvz
 
-[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v0.1.0...HEAD
+[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/vhidvz/thermal-printer-app/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/vhidvz/thermal-printer-app/releases/tag/v0.1.0
