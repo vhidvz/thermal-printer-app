@@ -5,6 +5,7 @@ pub mod connections;
 pub mod console;
 pub mod diagnostics;
 pub mod escpos;
+pub mod install;
 pub mod jobs;
 pub mod logging;
 pub mod raster;
@@ -161,6 +162,9 @@ pub fn run() {
             console::auth::auth_set_password,
             console::auth::auth_remove_password,
             console::diagnostics::diagnostics_export,
+            console::install::install_status,
+            console::install::install_apply,
+            console::install::install_remove,
             update::update_check,
             update::update_install,
             update::update_release_url,
