@@ -53,6 +53,36 @@ fn autostart_enabled(app: AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
+/// Opens an http(s) link in the person's own browser; the app never navigates itself.
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("only http(s) links can be opened".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(&url);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", &url]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(&url);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("the browser could not be opened: {e}"))
+}
+
 /// Why the API is not answering, for the console — which cannot ask the API that failed to start.
 #[tauri::command]
 fn startup_problem(state: tauri::State<'_, Shared>) -> Option<String> {
@@ -154,6 +184,7 @@ pub fn run() {
             api_base,
             startup_problem,
             autostart_enabled,
+            open_external,
             console::settings::console_settings_get,
             console::settings::console_settings_put,
             console::settings::console_migration,
@@ -175,6 +206,7 @@ pub fn run() {
             update::update_check,
             update::update_install,
             update::update_release_url,
+            update::update_dismiss,
         ])
         .setup(move |app| {
             spawn_server(state.clone());

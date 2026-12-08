@@ -132,6 +132,7 @@ pub fn reset(state: &Shared, scope: ResetScope) -> Result<SettingsView, String> 
 pub struct AppInfo {
     pub version: String,
     pub config_dir: String,
+    pub package: String,
 }
 
 #[tauri::command]
@@ -189,6 +190,13 @@ pub fn app_info(state: State<'_, Shared>) -> AppInfo {
             .parent()
             .map(|path| path.display().to_string())
             .unwrap_or_default(),
+        package: crate::update::detect_package(
+            std::env::var("APPIMAGE").ok().as_deref(),
+            std::env::consts::OS,
+            cfg!(debug_assertions),
+        )
+        .as_str()
+        .to_string(),
     }
 }
 

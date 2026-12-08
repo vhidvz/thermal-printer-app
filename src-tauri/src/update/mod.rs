@@ -206,6 +206,16 @@ pub fn update_release_url() -> String {
     RELEASES_URL.to_string()
 }
 
+/// Stops offering a version the operator said no to.
+#[tauri::command]
+pub fn update_dismiss(state: State<'_, Shared>, version: String) -> Result<(), String> {
+    let mut settings = state.settings.read().expect("settings lock").clone();
+    settings.update.dismissed_version = Some(version);
+    state.store.save(&settings).map_err(|e| e.to_string())?;
+    *state.settings.write().expect("settings lock") = settings;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
