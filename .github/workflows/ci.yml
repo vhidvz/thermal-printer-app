@@ -47,3 +47,4 @@ jobs:
       - run: node --test scripts/*.spec.mjs
       - run: cargo build --manifest-path src-tauri/Cargo.toml --bin printd
       - run: node scripts/smoke.mjs
+      - run: node scripts/simulate.mjs

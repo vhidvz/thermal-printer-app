@@ -137,6 +137,7 @@ pnpm tauri dev          # the app, with the console on http://127.0.0.1:14381
 cargo test --manifest-path src-tauri/Cargo.toml
 node --test scripts/*.spec.mjs
 node scripts/smoke.mjs  # the headless API contract, no hardware
+node scripts/simulate.mjs  # a fake ESC/POS printer over a socket and a PTY
 pnpm tauri build        # installers in src-tauri/target/release/bundle
 ```
 
