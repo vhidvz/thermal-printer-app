@@ -1,177 +1,280 @@
+<template>
+  <div>
+    <PageHeader :kicker="t('printers')" :title="t('printers')" :lede="t('printersLede')">
+      <template #actions>
+        <button type="button" class="btn-ghost" :disabled="searching" @click="search">
+          {{ searching ? t('loading') : t('find') }}
+        </button>
+        <button type="button" class="btn-primary" :disabled="!form" @click="save">
+          {{ t('save') }}
+        </button>
+      </template>
+    </PageHeader>
+
+    <div v-if="!form" class="glass p-6 text-sm text-paper-mute">{{ t('loading') }}</div>
+
+    <template v-else>
+      <!-- in use -->
+      <GlassCard class="mb-6">
+        <SectionHead :title="t('inUse')" :note="`${form.printers.length}`" />
+        <p v-if="!form.printers.length" class="text-sm text-paper-mute">{{ t('emptyPrinters') }}</p>
+        <div v-for="(printer, index) in form.printers" :key="index" class="border-b hairline py-4 last:border-0">
+          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label class="block">
+              <span class="data-label mb-1 block">{{ t('label') }}</span>
+              <input v-model.trim="printer.label" class="field" dir="auto" />
+            </label>
+            <label class="block">
+              <span class="data-label mb-1 block">{{ t('printerName') }}</span>
+              <input v-model.trim="printer.id" class="field ltr" dir="ltr" />
+            </label>
+            <label class="block">
+              <span class="data-label mb-1 block">{{ t('width') }}</span>
+              <input v-model.number="printer.width_dots" type="number" min="8" max="2048" class="field ltr" dir="ltr" />
+            </label>
+            <div class="flex items-end gap-2">
+              <StatusPill v-if="stateOf(printer.id)" :tone="toneOf(stateOf(printer.id)!)" :label="t(stateOf(printer.id)!)" />
+              <span v-if="form.default_printer === printer.id" class="text-xs text-ok">{{ t('default') }}</span>
+              <button v-else type="button" class="btn-ghost text-xs" @click="form.default_printer = printer.id">
+                {{ t('makeDefault') }}
+              </button>
+              <button type="button" class="btn-danger ms-auto text-xs" @click="remove(printer.id)">
+                {{ t('remove') }}
+              </button>
+            </div>
+          </div>
+
+          <p class="mt-3 text-[0.6875rem] text-paper-mute">
+            {{ t(printer.kind) }} · <span class="font-mono ltr">{{ printer.name || '—' }}</span>
+          </p>
+
+          <div v-if="printer.kind === 'serial'" class="mt-3 grid gap-3 sm:grid-cols-2">
+            <label class="block">
+              <span class="data-label mb-1 block">{{ t('baud') }}</span>
+              <select v-model.number="printer.baud" class="field">
+                <option v-for="speed in BAUDS" :key="speed" :value="speed">{{ speed }}</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="data-label mb-1 block">{{ t('flow') }}</span>
+              <select v-model="printer.flow" class="field">
+                <option value="none">{{ t('flowNone') }}</option>
+                <option value="xon-xoff">{{ t('flowXon') }}</option>
+                <option value="rts-cts">{{ t('flowRts') }}</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </GlassCard>
+
+      <!-- found -->
+      <GlassCard class="mb-6">
+        <SectionHead :title="t('found')" :note="searching ? t('loading') : `${found.length}`" />
+        <p v-if="!found.length && !searching" class="text-sm text-paper-mute">{{ t('noneFound') }}</p>
+        <ul v-else class="divide-y divide-white/5">
+          <li v-for="printer in found" :key="`${printer.kind}-${printer.name}`" class="flex items-center justify-between gap-3 py-3">
+            <div class="min-w-0">
+              <p class="truncate text-sm text-paper" dir="auto">{{ printer.name }}</p>
+              <p class="text-xs text-paper-mute">
+                {{ t(printer.kind) }}<span v-if="printer.is_default"> · {{ t('default') }}</span>
+              </p>
+            </div>
+            <span v-if="inUse(printer)" class="shrink-0 text-xs text-ok">{{ t('inUse') }}</span>
+            <button v-else type="button" class="btn-ghost shrink-0 text-xs" @click="add(printer.kind, printer.name)">
+              {{ t('add') }}
+            </button>
+          </li>
+        </ul>
+      </GlassCard>
+
+      <!-- manual -->
+      <GlassCard class="mb-6">
+        <SectionHead :title="t('manual')" />
+        <form class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" @submit.prevent="addManual">
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('kind') }}</span>
+            <select v-model="manual.kind" class="field">
+              <option v-for="kind in KINDS" :key="kind" :value="kind">{{ t(kind) }}</option>
+            </select>
+          </label>
+          <label class="block lg:col-span-2">
+            <span class="data-label mb-1 block">{{ t('name') }}</span>
+            <input
+              v-model.trim="manual.name"
+              class="field ltr"
+              dir="ltr"
+              :placeholder="manual.kind === 'network' ? '192.168.1.50:9100' : manual.kind === 'serial' ? '/dev/ttyUSB0' : ''"
+            />
+          </label>
+          <div class="flex items-end">
+            <button type="submit" class="btn-primary w-full" :disabled="manual.kind !== 'sandbox' && !manual.name">
+              {{ t('add') }}
+            </button>
+          </div>
+        </form>
+        <div v-if="manual.kind === 'serial'" class="mt-3 grid gap-3 sm:grid-cols-2">
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('baud') }}</span>
+            <select v-model.number="manual.baud" class="field">
+              <option v-for="speed in BAUDS" :key="speed" :value="speed">{{ speed }}</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('flow') }}</span>
+            <select v-model="manual.flow" class="field">
+              <option value="none">{{ t('flowNone') }}</option>
+              <option value="xon-xoff">{{ t('flowXon') }}</option>
+              <option value="rts-cts">{{ t('flowRts') }}</option>
+            </select>
+          </label>
+        </div>
+        <p v-if="checkMessage" class="mt-3 text-xs text-paper-mute" role="status">{{ checkMessage }}</p>
+      </GlassCard>
+
+      <!-- shared -->
+      <GlassCard>
+        <SectionHead :title="t('shared')" />
+        <div class="grid gap-4 sm:grid-cols-2">
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('mode') }}</span>
+            <select v-model="form.mode" class="field">
+              <option value="text">{{ t('modeText') }}</option>
+              <option value="photo">{{ t('modePhoto') }}</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('threshold') }} ({{ form.threshold }})</span>
+            <input v-model.number="form.threshold" type="range" min="60" max="230" class="w-full" />
+          </label>
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('cut') }}</span>
+            <select v-model="form.cut" class="field">
+              <option value="partial">{{ t('cutPartial') }}</option>
+              <option value="full">{{ t('cutFull') }}</option>
+              <option value="none">{{ t('cutNone') }}</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="data-label mb-1 block">{{ t('feed') }}</span>
+            <input v-model.number="form.feed_lines" type="number" min="0" max="20" class="field ltr" dir="ltr" />
+          </label>
+        </div>
+      </GlassCard>
+    </template>
+  </div>
+</template>
+
 <script setup lang="ts">
-import type { NamedPrinter, PrinterInfo, Settings, TransportKind } from '~/composables/useApi'
-const { t, num } = useT()
+import type { NamedPrinter, PrinterInfo, PrinterStatus, SettingsInput, TransportKind } from '~/composables/useApi'
+
+const { t } = useT()
 const api = useApi()
-const settings = ref<Settings | null>(null)
+const store = useSettings()
+const health = useState<{ printers: { id: string; status: PrinterStatus }[] } | null>('health', () => null)
+
+const BAUDS = [9600, 19200, 38400, 57600, 115200]
+const KINDS: TransportKind[] = ['windows-spooler', 'cups-raw', 'device', 'serial', 'network', 'sandbox']
+
+const form = ref<SettingsInput | null>(null)
 const found = ref<PrinterInfo[]>([])
 const searching = ref(false)
-const saved = ref('')
-const loadError = ref('')
-const manual = reactive<{ kind: TransportKind; name: string }>({ kind: 'network', name: '' })
-const kinds: TransportKind[] = ['windows-spooler', 'cups-raw', 'device', 'network', 'sandbox']
+const checkMessage = ref('')
+const manual = reactive({
+  kind: 'network' as TransportKind,
+  name: '',
+  baud: 9600,
+  flow: 'xon-xoff' as 'none' | 'xon-xoff' | 'rts-cts',
+})
 
-async function search() {
-  searching.value = true
-  found.value = await api.printers().catch(() => [])
-  searching.value = false
-}
+onMounted(async () => {
+  await store.refresh()
+  form.value = store.input()
+  await search()
+})
 
-async function save() {
-  if (!settings.value) return
-  saved.value = ''
-  try {
-    settings.value = await api.saveSettings(settings.value)
-    saved.value = t('saved')
-  } catch (e) {
-    saved.value = (e as Error).message
-  }
-}
-
-// A fresh name a caller can ask for: printer-1, printer-2, … whichever is free.
 function freeId(): string {
-  const taken = new Set(settings.value?.printers.map((p) => p.id))
+  const taken = new Set(form.value?.printers.map((printer) => printer.id))
   let n = 1
-  while (taken.has(`printer-${n}`)) n++
+  while (taken.has(`printer-${n}`)) n += 1
   return `printer-${n}`
 }
 
-function add(kind: TransportKind, name: string) {
-  if (!settings.value) return
-  const printer: NamedPrinter = { id: freeId(), label: name, kind, name, width_dots: 576 }
-  settings.value.printers.push(printer)
-  settings.value.default_printer ??= printer.id
-  save()
+function inUse(printer: PrinterInfo) {
+  return form.value?.printers.some((item) => item.kind === printer.kind && item.name === printer.name)
 }
 
-// Renaming carries the default with it, so the saved default always names a printer that exists.
-function rename(printer: NamedPrinter, next: string) {
-  if (!settings.value) return
-  const id = next.trim()
-  if (settings.value.default_printer === printer.id) settings.value.default_printer = id
-  printer.id = id
+function add(kind: TransportKind, name: string) {
+  if (!form.value) return
+  const printer: NamedPrinter = {
+    id: freeId(),
+    label: name,
+    kind,
+    name,
+    width_dots: 576,
+    baud: kind === 'serial' ? 9600 : null,
+    flow: 'xon-xoff',
+  }
+  form.value.printers.push(printer)
+  form.value.default_printer ??= printer.id
+}
+
+async function addManual() {
+  if (!form.value) return
+  checkMessage.value = ''
+  if (manual.kind === 'network') {
+    try {
+      const result = await api.checkPrinter({ kind: 'network', name: manual.name })
+      checkMessage.value = result.reachable
+        ? t('reachable')
+        : `${t('unreachable')}${result.detail ? `: ${result.detail}` : ''}`
+      if (!result.reachable) return
+    } catch (e) {
+      checkMessage.value = e instanceof Error ? e.message : String(e)
+      return
+    }
+  }
+  add(manual.kind, manual.name)
+  if (manual.kind === 'serial' && form.value) {
+    const added = form.value.printers[form.value.printers.length - 1]
+    added.baud = manual.baud
+    added.flow = manual.flow
+  }
+  manual.name = ''
 }
 
 function remove(id: string) {
-  if (!settings.value) return
-  settings.value.printers = settings.value.printers.filter((p) => p.id !== id)
-  if (settings.value.default_printer === id) settings.value.default_printer = settings.value.printers[0]?.id ?? null
-  save()
+  if (!form.value) return
+  form.value.printers = form.value.printers.filter((printer) => printer.id !== id)
+  if (form.value.default_printer === id) form.value.default_printer = form.value.printers[0]?.id ?? null
 }
 
-const inUse = (p: PrinterInfo) => settings.value?.printers.some((x) => x.kind === p.kind && x.name === p.name)
+async function search() {
+  searching.value = true
+  try {
+    found.value = await api.printers()
+  } catch {
+    found.value = []
+  } finally {
+    searching.value = false
+  }
+}
 
-onMounted(async () => {
-  settings.value = await api.settings().catch((e: Error) => {
-    loadError.value = e.message
-    return null
-  })
-  await search()
-})
+async function save() {
+  if (!form.value) return
+  try {
+    await store.save(form.value)
+    form.value = store.input()
+    toast('ok', t('saved'))
+  } catch (e) {
+    toast('error', e instanceof Error ? e.message : String(e))
+  }
+}
+
+function stateOf(id: string): PrinterStatus | null {
+  return health.value?.printers.find((printer) => printer.id === id)?.status ?? null
+}
+
+function toneOf(status: PrinterStatus) {
+  return status === 'ready' ? 'ok' : status === 'unknown' ? 'muted' : 'danger'
+}
 </script>
-
-<template>
-  <p v-if="loadError" class="panel max-w-3xl border-crimson text-crimson" role="alert">{{ t('problem') }}: {{ loadError }}</p>
-  <section v-if="settings" class="max-w-3xl">
-    <h1 class="mb-2 text-2xl font-bold">{{ t('printers') }}</h1>
-    <p class="mb-6 text-sm text-graphite">{{ t('twoAtOnce') }}</p>
-
-    <form class="panel mb-6" @submit.prevent="save">
-      <h2 class="mb-4 font-semibold">{{ t('inUse') }}</h2>
-      <p v-if="!settings.printers.length" class="text-sm text-graphite">{{ t('notReady') }}</p>
-      <!-- Keyed by position: the name is being edited, and a key that changes on each keystroke drops the focus. -->
-      <div v-for="(p, i) in settings.printers" :key="i" class="mb-4 grid gap-3 border-b border-rule pb-4 last:border-0 sm:grid-cols-2">
-        <label>
-          <span class="label">{{ t('printerLabel') }}</span>
-          <input v-model.trim="p.label" class="field" dir="auto" />
-        </label>
-        <label>
-          <span class="label">{{ t('printerId') }}</span>
-          <input :value="p.id" class="field" dir="ltr" pattern="[a-z0-9-]{1,32}" @change="rename(p, ($event.target as HTMLInputElement).value)" />
-        </label>
-        <label>
-          <span class="label">{{ t('width') }}</span>
-          <select v-model.number="p.width_dots" class="field">
-            <option :value="384">{{ t('mm58') }}</option>
-            <option :value="576">{{ t('mm80') }}</option>
-          </select>
-        </label>
-        <div class="flex items-end justify-between gap-3">
-          <p class="text-xs text-graphite" dir="auto">{{ t(p.kind) }} · <span dir="ltr">{{ p.name || '—' }}</span></p>
-          <div class="flex gap-2">
-            <span v-if="settings.default_printer === p.id" class="self-center text-sm text-ok">✓ {{ t('isDefault') }}</span>
-            <button v-else type="button" class="btn" @click="settings.default_printer = p.id">{{ t('makeDefault') }}</button>
-            <button type="button" class="btn" @click="remove(p.id)">{{ t('remove') }}</button>
-          </div>
-        </div>
-      </div>
-      <div v-if="settings.printers.length" class="flex items-center gap-3">
-        <button class="btn btn-primary" type="submit">{{ t('save') }}</button>
-        <span class="text-sm" role="status">{{ saved }}</span>
-      </div>
-    </form>
-
-    <div class="panel mb-6">
-      <div class="mb-4 flex items-center justify-between">
-        <h2 class="font-semibold">{{ t('find') }}</h2>
-        <button class="btn" :disabled="searching" @click="search">{{ t('find') }}</button>
-      </div>
-      <p v-if="!found.length && !searching" class="text-sm text-graphite">{{ t('noneFound') }}</p>
-      <ul class="divide-y divide-rule">
-        <li v-for="p in found" :key="p.kind + p.name" class="flex items-center justify-between gap-4 py-3">
-          <div>
-            <p class="font-medium" dir="auto">{{ p.name }}</p>
-            <p class="text-xs text-graphite">{{ t(p.kind) }}<span v-if="p.is_default"> · {{ t('default') }}</span></p>
-          </div>
-          <span v-if="inUse(p)" class="text-sm text-ok">✓ {{ t('inUse') }}</span>
-          <button v-else class="btn btn-primary" @click="add(p.kind, p.name)">{{ t('add') }}</button>
-        </li>
-      </ul>
-    </div>
-
-    <form class="panel mb-6 grid gap-4 sm:grid-cols-[1fr_2fr_auto] sm:items-end" @submit.prevent="add(manual.kind, manual.name)">
-      <h2 class="font-semibold sm:col-span-3">{{ t('manual') }}</h2>
-      <label>
-        <span class="label">{{ t('kind') }}</span>
-        <select v-model="manual.kind" class="field">
-          <option v-for="k in kinds" :key="k" :value="k">{{ t(k) }}</option>
-        </select>
-      </label>
-      <label>
-        <span class="label">{{ t('name') }}</span>
-        <input v-model.trim="manual.name" class="field" dir="ltr" :placeholder="manual.kind === 'network' ? '192.168.1.50:9100' : manual.kind === 'device' ? '/dev/usb/lp0' : ''" />
-      </label>
-      <button class="btn btn-primary" type="submit" :disabled="manual.kind !== 'sandbox' && !manual.name">{{ t('add') }}</button>
-    </form>
-
-    <form class="panel grid gap-4 sm:grid-cols-2" @submit.prevent="save">
-      <h2 class="font-semibold sm:col-span-2">{{ t('shared') }}</h2>
-      <label>
-        <span class="label">{{ t('mode') }}</span>
-        <select v-model="settings.mode" class="field">
-          <option value="text">{{ t('modeText') }}</option>
-          <option value="photo">{{ t('modePhoto') }}</option>
-        </select>
-      </label>
-      <label>
-        <span class="label">{{ t('threshold') }} ({{ num(settings.threshold) }})</span>
-        <input v-model.number="settings.threshold" type="range" min="60" max="230" class="w-full" />
-      </label>
-      <label>
-        <span class="label">{{ t('cut') }}</span>
-        <select v-model="settings.cut" class="field">
-          <option value="partial">{{ t('cutPartial') }}</option>
-          <option value="full">{{ t('cutFull') }}</option>
-          <option value="none">{{ t('cutNone') }}</option>
-        </select>
-      </label>
-      <label>
-        <span class="label">{{ t('feed') }}</span>
-        <input v-model.number="settings.feed_lines" type="number" min="0" max="20" class="field" />
-      </label>
-      <div class="flex items-end gap-3">
-        <button class="btn btn-primary" type="submit">{{ t('save') }}</button>
-        <span class="text-sm" role="status">{{ saved }}</span>
-      </div>
-    </form>
-  </section>
-</template>
