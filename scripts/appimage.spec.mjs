@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { conflictingLibraries, entryProblem, isElf } from './check-appimage.mjs'
 import { dropCorruptTools, patchGtkPlugin, WAYLAND_MARKER } from './prepare-appimage-plugin.mjs'
-import { refresh } from './refresh-latest.mjs'
+import { build, refresh } from './refresh-latest.mjs'
 
 const ELF = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]), Buffer.alloc(57)])
 const HOOK = '#! /usr/bin/env bash\nexec "$(dirname "$0")"/AppRun.wrapped "$@"\n'
@@ -58,31 +58,39 @@ test('a cached linuxdeploy tool that is not ELF is removed so a retry downloads 
   assert.deepEqual(readdirSync(cache), ['linuxdeploy-plugin-appimage.AppImage'])
 })
 
-test('latest.json takes the signature of each uploaded asset', (t) => {
+test('latest.json is built from the uploaded signatures with release URLs', (t) => {
   const dir = scratch(t, {
-    'latest.json': JSON.stringify({
-      version: '1.0.0',
-      platforms: {
-        'linux-x86_64': { url: 'x64' },
-        'linux-aarch64': { url: 'arm' },
-        'windows-x86_64': { url: 'win' },
-      },
-    }),
     'Thermal Printer_1.0.0_amd64.AppImage.sig': 'sig-x64',
     'Thermal Printer_1.0.0_arm64.AppImage.sig': 'sig-arm',
     'Thermal Printer_1.0.0_x64-setup.exe.sig': 'sig-win',
   })
-  assert.deepEqual(refresh(dir), ['linux-x86_64', 'linux-aarch64', 'windows-x86_64'])
-  const json = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'))
-  assert.equal(json.platforms['linux-x86_64'].signature, 'sig-x64')
-  assert.equal(json.platforms['linux-aarch64'].signature, 'sig-arm')
-  assert.equal(json.platforms['windows-x86_64'].signature, 'sig-win')
+  const manifest = build(dir, {
+    repo: 'vhidvz/thermal-printer-app',
+    tag: 'v1.0.0',
+    version: '1.0.0',
+    notes: 'notes',
+  })
+  assert.deepEqual(Object.keys(manifest.platforms), ['linux-x86_64', 'linux-aarch64', 'windows-x86_64'])
+  assert.equal(manifest.platforms['linux-x86_64'].signature, 'sig-x64')
+  assert.equal(
+    manifest.platforms['linux-x86_64'].url,
+    'https://github.com/vhidvz/thermal-printer-app/releases/download/v1.0.0/Thermal%20Printer_1.0.0_amd64.AppImage',
+  )
 })
 
-test('a platform with no signature is refused', (t) => {
-  const dir = scratch(t, {
-    'latest.json': JSON.stringify({ platforms: { 'linux-x86_64': { url: 'x' }, 'linux-aarch64': { url: 'y' }, 'windows-x86_64': { url: 'z' } } }),
-    'Thermal Printer_1.0.0_amd64.AppImage.sig': 'x',
+test('refresh writes the manifest and a platform with no signature is refused', (t) => {
+  const complete = scratch(t, {
+    'app_amd64.AppImage.sig': 'a',
+    'app_arm64.AppImage.sig': 'b',
+    'app_x64-setup.exe.sig': 'c',
   })
-  assert.throws(() => refresh(dir), /no signature for/)
+  assert.deepEqual(refresh(complete, { repo: 'o/r', tag: 'v1', version: '1' }), [
+    'linux-x86_64',
+    'linux-aarch64',
+    'windows-x86_64',
+  ])
+  assert.ok(readFileSync(join(complete, 'latest.json'), 'utf8').includes('"linux-aarch64"'))
+
+  const partial = scratch(t, { 'app_amd64.AppImage.sig': 'a' })
+  assert.throws(() => refresh(partial, { repo: 'o/r', tag: 'v1', version: '1' }), /no signature for/)
 })

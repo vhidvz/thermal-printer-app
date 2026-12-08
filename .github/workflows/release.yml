@@ -163,11 +163,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Refresh and verify latest.json
+      - name: Build latest.json from the uploaded signatures
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          rm -rf assets
           mkdir -p assets
-          gh release download "$GITHUB_REF_NAME" -p latest.json -p '*.sig' -D assets
-          node scripts/refresh-latest.mjs assets
+          gh release download "$GITHUB_REF_NAME" -p '*.sig' -D assets
+          node scripts/refresh-latest.mjs assets --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME"
           gh release upload "$GITHUB_REF_NAME" assets/latest.json --clobber
