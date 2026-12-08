@@ -117,12 +117,7 @@ jobs:
       # do not publish it.
       - name: Check the AppImage
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
-          chmod +x "$appimage"
-          "$appimage" --appimage-extract >/dev/null
-          node scripts/check-appimage.mjs squashfs-root
+        run: node scripts/check-appimage.mjs
       - name: Upload bundles (manual runs)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
