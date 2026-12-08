@@ -126,7 +126,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
-          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
+          # Top level only: the bundler keeps its linuxdeploy tools in `tools/`, and a recursive
+          # find picked one of those first on the 1.0.3 build — the tool was signed and, below,
+          # uploaded in place of the app, so the released AppImage kept its bundled libwayland.
+          appimage=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          if [ -z "$appimage" ]; then
+            echo "no app AppImage in the bundle directory" >&2
+            exit 1
+          fi
+          echo "signing $appimage"
           pnpm tauri signer sign "$appimage"
       - name: Replace the uploaded Linux assets
         if: runner.os == 'Linux' && github.ref_type == 'tag'
@@ -134,7 +142,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          appimage=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n 1)
+          appimage=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          if [ -z "$appimage" ]; then
+            echo "no app AppImage to upload" >&2
+            exit 1
+          fi
+          echo "uploading $appimage"
           gh release upload "$GITHUB_REF_NAME" "$appimage" "$appimage.sig" --clobber
       - name: Check the AppImage
         if: runner.os == 'Linux'

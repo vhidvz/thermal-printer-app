@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The menu entry shows its icon at once: the icon cache GTK trusts is rebuilt, not left from before the icon. @vhidvz
 - Removing the menu entry clears it from that cache too, so nothing names an icon whose file is gone. @vhidvz
+- The Linux release signs and uploads the repacked AppImage, so the shipped build starts on a current Mesa. @vhidvz
 
 ## [1.0.2] - 2026-12-08
 
