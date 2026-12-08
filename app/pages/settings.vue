@@ -2,18 +2,11 @@
   <div>
     <PageHeader :kicker="t('settings')" :title="t('settings')" :lede="t('settingsLede')" />
 
-    <div class="grid gap-6 lg:grid-cols-2">
+    <div class="space-y-6">
       <!-- general -->
       <GlassCard>
         <SectionHead :title="t('general')" />
         <div class="space-y-4">
-          <label class="block">
-            <span class="data-label mb-1 block">{{ t('language') }}</span>
-            <select :value="lang" class="field" @change="setLanguage(($event.target as HTMLSelectElement).value as 'fa' | 'en')">
-              <option value="fa">فارسی</option>
-              <option value="en">English</option>
-            </select>
-          </label>
           <label class="block">
             <span class="data-label mb-1 block">{{ t('appearance') }}</span>
             <select :value="appearance" class="field" @change="setAppearance(($event.target as HTMLSelectElement).value)">
@@ -154,7 +147,7 @@ import type { SettingsInput } from '~/composables/useApi'
 import { resetApiBase } from '~/composables/useApi'
 import { detectWeakGpu, setReducedEffects } from '~/composables/useEffects'
 
-const { t, lang, setLang } = useT()
+const { t } = useT()
 const api = useApi()
 const shell = useShell()
 const store = useSettings()
@@ -201,11 +194,6 @@ function withForm(change: (input: SettingsInput) => void) {
   if (!input) return
   change(input)
   return persist(input)
-}
-
-function setLanguage(value: 'fa' | 'en') {
-  setLang(value)
-  withForm((input) => (input.language = value))
 }
 
 function setAppearance(value: string) {
@@ -315,10 +303,7 @@ async function restore(event: Event) {
     const printers = backup.settings?.printers?.map((printer) => printer.id).join(', ') || t('none')
     const sites = backup.settings?.allowed_origins?.length ?? 0
     const currentPrinters = store.settings.value?.printers.map((printer) => printer.id).join(', ') || t('none')
-    const summary =
-      lang === 'fa'
-        ? `این پشتیبان چاپگرها را به «${printers}» و سایت‌ها را به ${sites} نشانی تغییر می‌دهد (اکنون: ${currentPrinters}). ادامه می‌دهید؟`
-        : `This backup changes the printers to “${printers}” and the sites to ${sites} addresses (now: ${currentPrinters}). Continue?`
+    const summary = `This backup changes the printers to “${printers}” and the sites to ${sites} addresses (now: ${currentPrinters}). Continue?`
     if (!window.confirm(summary)) return
     const base64 = btoa(String.fromCharCode(...new TextEncoder().encode(text)))
     const { invoke } = await import('@tauri-apps/api/core')

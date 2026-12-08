@@ -217,22 +217,20 @@ pub fn run() {
             spawn_server(state.clone());
             crate::status::spawn_poller(state.clone());
 
-            let open = MenuItem::with_id(app, "open", "Open / باز کردن", true, None::<&str>)?;
-            let test = MenuItem::with_id(
-                app,
-                "test",
-                "Print test page / چاپ صفحهٔ آزمایشی",
-                true,
-                None::<&str>,
-            )?;
-            let quit = MenuItem::with_id(app, "quit", "Quit / خروج", true, None::<&str>)?;
-            let check = MenuItem::with_id(
-                app,
-                "check-update",
-                "Check for updates / بررسی به‌روزرسانی",
-                true,
-                None::<&str>,
-            )?;
+            // An older version wrote a menu entry with no startup class; repair it in place so the
+            // app list and the dock pick up the icon without asking for a remove and re-add. Only
+            // the AppImage build owns that entry; a deb or rpm must leave it alone.
+            if std::env::var("APPIMAGE").is_ok_and(|path| !path.trim().is_empty()) {
+                if let Some(home) = dirs::home_dir() {
+                    crate::install::refresh(&home);
+                }
+            }
+
+            let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+            let test = MenuItem::with_id(app, "test", "Print test page", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let check =
+                MenuItem::with_id(app, "check-update", "Check for updates", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &test, &check, &quit])?;
             let tray_state = state.clone();
             TrayIconBuilder::with_id("main")

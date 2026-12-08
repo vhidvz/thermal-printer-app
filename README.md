@@ -10,10 +10,14 @@ USB printer**: that path goes through the Windows print spooler in RAW mode, so 
 installed in Windows works (Xprinter, Sewoo, Bixolon, Epson TM and their kin). On Linux the AppImage
 adds itself to the menu; the same API also runs headless as `printd`.
 
+![The Overview screen: API status, the default printer, the getting-started checklist and recent jobs](docs/overview.png)
+
+_The Overview screen._
+
 ## What 1.0 brings
 
 - A console in the **Ledger POS** design language: dashboard, printers, jobs, allowed sites, settings
-  and a guide, Persian-first with English.
+  and a guide — in English, while printed receipts keep the page's Persian text exactly as drawn.
 - **Signed in-app updates** that wait for a quiet queue and keep the previous AppImage.
 - **Serial printers** (`COM3`, `/dev/ttyUSB0`, `/dev/ttyACM0`) with speed and flow control.
 - **The printer's real state** — paper out, cover open, offline — over network and serial.

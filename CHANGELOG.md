@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-08
+
+### Changed
+
+- Settings are one column, one section per row, instead of two on wide windows. @vhidvz
+- The console is English-only and LTR; Persian stays on the printed path. @vhidvz
+
+### Fixed
+
+- The generated index.html is no longer overwritten by a second prerender, removing the stray text at the page bottom. @vhidvz
+- The Linux menu entry carries a startup class and a high-resolution window icon, so the app list and GNOME show it. @vhidvz
+
 ## [1.0.0] - 2026-12-08
 
 ### Added
@@ -54,5 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
 - The console lists every printer with its own test buttons and sets the default. @vhidvz
 
-[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v0.1.0...HEAD
+[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/vhidvz/thermal-printer-app/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/vhidvz/thermal-printer-app/releases/tag/v0.1.0

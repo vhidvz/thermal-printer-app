@@ -4,6 +4,11 @@ Date: 2026-12-07
 Scope: `experiments/thermal-printer-app` (Tauri 2 + Nuxt 4 + Rust), version 0.1.0 → 1.0.0
 Status: approved 2026-12-07; implemented in 1.0.0. Kept as the record of the decisions.
 
+**Post-1.0.0 follow-up (2026-12-08):** the console is English-only and LTR — the language toggle,
+the Persian UI strings and the RTL shell are gone. Persian stays fully supported on the printed
+path (the sample, the raster, `normalizeFa`). Settings are one column, and the Linux menu entry
+carries `StartupWMClass=thermal-printer-app` so the desktop matches the window to its icon.
+
 ---
 
 ## 1. Intent

@@ -13,7 +13,7 @@
           {{ t('updateAvailable') }} · {{ updates.info.value.version }}
         </h2>
         <p class="mb-4 text-sm leading-relaxed text-paper-mute">
-          {{ lang === 'fa' ? 'نسخهٔ کنونی' : 'Current version' }}:
+          {{ t('currentVersion') }}:
           <span class="font-mono ltr">{{ updates.info.value.current }}</span>
           <span v-if="updates.info.value.date" class="ms-2">· {{ updates.info.value.date }}</span>
         </p>
@@ -47,6 +47,6 @@
 </template>
 
 <script setup lang="ts">
-const { t, lang } = useT()
+const { t } = useT()
 const updates = useUpdates()
 </script>

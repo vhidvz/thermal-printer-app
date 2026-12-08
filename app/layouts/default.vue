@@ -78,18 +78,6 @@
             <div v-if="shell.version.value" class="mt-1 font-mono text-[0.6875rem] text-paper-mute ltr">v{{ shell.version.value }}</div>
           </div>
         </div>
-        <div class="mt-4 flex gap-2 text-xs">
-          <button
-            v-for="option in [{ code: 'fa', label: 'فارسی' }, { code: 'en', label: 'English' }] as const"
-            :key="option.code"
-            class="rounded-md border px-2 py-1"
-            :class="lang === option.code ? 'border-paper bg-paper text-ink-950' : 'border-paper/30 text-paper-dim hover:border-paper/60'"
-            :aria-pressed="lang === option.code"
-            @click="setLang(option.code)"
-          >
-            {{ option.label }}
-          </button>
-        </div>
       </div>
     </aside>
 
@@ -113,7 +101,7 @@
 import type { Health } from '~/composables/useApi'
 
 const route = useRoute()
-const { t, lang, setLang } = useT()
+const { t } = useT()
 const api = useApi()
 const shell = useShell()
 const auth = useAuth()

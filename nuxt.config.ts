@@ -23,8 +23,18 @@ export default defineNuxtConfig({
   app: {
     head: {
       title: 'Thermal Printer',
-      htmlAttrs: { lang: 'fa', dir: 'rtl' },
+      htmlAttrs: { lang: 'en', dir: 'ltr' },
       meta: [{ name: 'viewport', content: 'width=device-width, initial-scale=1' }],
+    },
+  },
+  // `nuxt generate` prerenders "/" and "/index.html" into the same public/index.html: two writers
+  // race and leave the tail of one write inside the other, which the browser renders as a stray
+  // `" crossorigin href="…"` text node under the page. Keep "/" (the full document) and do not
+  // prerender the duplicate, and never write two routes at once.
+  nitro: {
+    prerender: {
+      ignore: ['/index.html'],
+      concurrency: 1,
     },
   },
   telemetry: false,
