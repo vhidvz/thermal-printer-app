@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The menu entry shows its icon at once: the icon cache GTK trusts is rebuilt, not left from before the icon. @vhidvz
+
 ## [1.0.2] - 2026-12-08
 
 ### Added

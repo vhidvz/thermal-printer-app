@@ -4,6 +4,7 @@
 use crate::update::PackageKind;
 use semver::Version;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MenuInstall {
@@ -108,8 +109,7 @@ pub fn apply(home: &Path, running_image: &Path, version: &Version) -> Result<Men
     }
     std::fs::write(&desktop, desktop_entry(&image))
         .map_err(|e| format!("{}: {e}", desktop.display()))?;
-    std::fs::write(&icon, include_bytes!("../../icons/128x128.png"))
-        .map_err(|e| format!("{}: {e}", icon.display()))?;
+    write_icon(&icon).map_err(|e| format!("{}: {e}", icon.display()))?;
     note_version(home, version);
     Ok(status(home))
 }
@@ -211,11 +211,52 @@ pub fn refresh(home: &Path) {
     if !image.exists() || !desktop.exists() {
         return;
     }
-    if let Some(parent) = icon.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let _ = std::fs::write(&desktop, desktop_entry(&image));
-    let _ = std::fs::write(&icon, include_bytes!("../../icons/128x128.png"));
+    let _ = write_icon(&icon);
+}
+
+/// Writes the menu icon, then makes the icon theme see it.
+fn write_icon(icon: &Path) -> std::io::Result<()> {
+    if let Some(parent) = icon.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(icon, include_bytes!("../../icons/128x128.png"))?;
+    rebuild_icon_cache(icon);
+    Ok(())
+}
+
+/// GTK answers an icon lookup from `<theme>/icon-theme.cache` and trusts it over the files on
+/// disk, so a cache built before this icon existed leaves the menu entry blank: the icon is
+/// written, the entry names it, and the lookup still finds nothing. Rebuild the cache here.
+/// When the tool is absent or refuses, drop the cache instead — GTK then reads the files, and
+/// `hicolor` merges with the system theme by name, so the icon is found either way.
+fn rebuild_icon_cache(icon: &Path) {
+    rebuild_icon_cache_with(icon, "gtk-update-icon-cache");
+}
+
+/// The `tool` is a parameter so the fallback can be tested on a machine that has the tool.
+fn rebuild_icon_cache_with(icon: &Path, tool: &str) {
+    let Some(theme) = icon.parent().and_then(Path::parent).and_then(Path::parent) else {
+        return;
+    };
+    let rebuilt = Command::new(tool)
+        .arg("-f")
+        .arg("-t")
+        .arg(theme)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if rebuilt {
+        return;
+    }
+    let cache = theme.join("icon-theme.cache");
+    if let Err(e) = std::fs::remove_file(&cache) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("{}: {e}", cache.display());
+        }
+    }
 }
 
 /// Deletes exactly the copy, the launcher, the icon and the recorded version.
@@ -284,6 +325,46 @@ mod tests {
         assert!(entry.contains(&format!("Exec=\"{}\"", installed.display())));
         assert!(entry.contains("StartupWMClass=thermal-printer-app"));
         assert!(icon.exists());
+    }
+
+    /// GTK answers an icon lookup from `icon-theme.cache` and trusts it over the files on disk, so
+    /// a cache built before this icon existed leaves the menu entry blank after every install.
+    #[test]
+    fn install_replaces_an_icon_cache_built_before_the_icon() {
+        let home = tempfile::tempdir().unwrap();
+        let (_, _, icon) = paths(home.path());
+        let theme = icon.parent().unwrap().parent().unwrap().parent().unwrap();
+        std::fs::create_dir_all(theme).unwrap();
+        let cache = theme.join("icon-theme.cache");
+        std::fs::write(&cache, b"built before the icon").unwrap();
+
+        let image = appimage(home.path());
+        apply(home.path(), &image, &v("1.0.1")).unwrap();
+
+        match std::fs::read(&cache) {
+            Ok(bytes) => assert!(
+                String::from_utf8_lossy(&bytes).contains("io.vhidvz.thermalprinter"),
+                "the rebuilt icon cache still does not list the icon"
+            ),
+            // Dropping the cache is the other repair: GTK then reads the files themselves.
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+        }
+    }
+
+    /// The fallback when the tool is missing must still make the icon visible: with no cache to
+    /// trust, GTK reads the files, and the icon is one of them.
+    #[test]
+    fn a_missing_icon_cache_tool_drops_the_stale_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let (_, _, icon) = paths(home.path());
+        let theme = icon.parent().unwrap().parent().unwrap().parent().unwrap();
+        std::fs::create_dir_all(theme).unwrap();
+        let cache = theme.join("icon-theme.cache");
+        std::fs::write(&cache, b"built before the icon").unwrap();
+
+        rebuild_icon_cache_with(&icon, "gtk-update-icon-cache-that-is-not-installed");
+
+        assert!(!cache.exists(), "the stale cache outlived a missing tool");
     }
 
     #[test]
