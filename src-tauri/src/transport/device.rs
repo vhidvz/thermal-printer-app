@@ -34,6 +34,7 @@ impl Transport for Device {
 }
 
 /// USB printer-class device files (`/dev/usb/lp*`), where the OS exposes them.
+#[cfg(not(windows))]
 pub fn discover() -> Vec<PrinterInfo> {
     let Ok(entries) = std::fs::read_dir("/dev/usb") else {
         return Vec::new();

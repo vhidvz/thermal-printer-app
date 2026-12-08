@@ -60,6 +60,7 @@ impl Transport for Cups {
 }
 
 /// CUPS queues from `lpstat -e`, the default from `lpstat -d`; nothing when CUPS is absent.
+#[cfg(not(windows))]
 pub async fn discover() -> Vec<PrinterInfo> {
     let run = |args: &'static [&'static str]| async move {
         tokio::process::Command::new("lpstat")

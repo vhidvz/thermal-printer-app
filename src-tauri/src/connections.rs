@@ -8,14 +8,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::OwnedMutexGuard;
 
+type Turn = Arc<tokio::sync::Mutex<()>>;
+type Turns = HashMap<(crate::transport::TransportKind, String), Turn>;
+
 #[derive(Default)]
 pub struct Connections {
-    turns: Mutex<HashMap<(crate::transport::TransportKind, String), Arc<tokio::sync::Mutex<()>>>>,
+    turns: Mutex<Turns>,
 }
 
 impl Connections {
     /// The turn of the physical printer `target`, made on its first use.
-    fn turn_of(&self, target: &PrinterTarget) -> Arc<tokio::sync::Mutex<()>> {
+    fn turn_of(&self, target: &PrinterTarget) -> Turn {
         let mut turns = self.turns.lock().expect("turns lock");
         turns
             .entry((target.kind, target.name.clone()))

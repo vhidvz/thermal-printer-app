@@ -80,7 +80,7 @@ pub fn remove(home: &Path) -> Result<MenuInstall, String> {
     Ok(status(home))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
