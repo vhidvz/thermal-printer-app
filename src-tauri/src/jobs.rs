@@ -964,6 +964,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wait_for_a_busy_queue_times_out() {
+        let fake = Arc::new(Fake::default());
+        let printer = fake.clone();
+        let q = Arc::new(JobQueue::new(Arc::new(move |_| {
+            Ok(
+                Box::new(SlowPrinter(printer.clone(), Duration::from_millis(150)))
+                    as Box<dyn Transport>,
+            )
+        })));
+        let t = target();
+        let run = tokio::spawn({
+            let q = q.clone();
+            async move { q.submit(&t, request(None)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!q.wait_idle(Duration::from_millis(20)).await);
+        run.await.unwrap().unwrap();
+        assert!(q.wait_idle(Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
     async fn clearing_the_history_forgets_the_idempotency_index_too() {
         let fake = Arc::new(Fake::default());
         let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);

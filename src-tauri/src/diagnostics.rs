@@ -8,15 +8,14 @@ use chrono::Utc;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-/// What a bug report may name about the install; the update task refines it.
+/// What a bug report may name about the install.
 pub fn package_label() -> &'static str {
-    if std::env::var_os("APPIMAGE").is_some() {
-        "appimage"
-    } else if cfg!(windows) {
-        "windows"
-    } else {
-        "linux-package"
-    }
+    crate::update::detect_package(
+        std::env::var("APPIMAGE").ok().as_deref(),
+        std::env::consts::OS,
+        cfg!(debug_assertions),
+    )
+    .as_str()
 }
 
 #[derive(Debug, Serialize)]

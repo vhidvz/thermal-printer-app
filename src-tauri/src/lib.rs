@@ -13,6 +13,7 @@ pub mod settings;
 pub mod state;
 pub mod status;
 pub mod transport;
+pub mod update;
 
 use server::Shared;
 use tauri::menu::{Menu, MenuItem};
@@ -136,6 +137,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_console(app)
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -159,6 +161,9 @@ pub fn run() {
             console::auth::auth_set_password,
             console::auth::auth_remove_password,
             console::diagnostics::diagnostics_export,
+            update::update_check,
+            update::update_install,
+            update::update_release_url,
         ])
         .setup(move |app| {
             spawn_server(state.clone());
@@ -173,7 +178,14 @@ pub fn run() {
                 None::<&str>,
             )?;
             let quit = MenuItem::with_id(app, "quit", "Quit / خروج", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &test, &quit])?;
+            let check = MenuItem::with_id(
+                app,
+                "check-update",
+                "Check for updates / بررسی به‌روزرسانی",
+                true,
+                None::<&str>,
+            )?;
+            let menu = Menu::with_items(app, &[&open, &test, &check, &quit])?;
             let tray_state = state.clone();
             TrayIconBuilder::with_id("main")
                 .icon(
@@ -186,6 +198,13 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show_console(app),
                     "test" => print_test_page(tray_state.clone()),
+                    "check-update" => {
+                        let app = app.clone();
+                        let state = tray_state.clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::update::notify_if_available(app, state).await;
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
