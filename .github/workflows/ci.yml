@@ -1,4 +1,4 @@
-# Every push and pull request: the Rust core on Linux x64, Linux arm64 and Windows x64 (where the
+# Every push and pull request: the Rust core on Linux x64 and Windows x64 (where the
 # print spooler transport is compiled), the console's static build, and the headless smoke test that
 # proves the API contract without hardware.
 name: ci
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,8 +47,8 @@ jobs:
       - run: node --test scripts/*.spec.mjs
       - run: cargo build --manifest-path src-tauri/Cargo.toml --bin printd
       - run: node scripts/smoke.mjs
-      # The simulation runs locally during development. In CI it covers only the platforms this
-      # machine cannot be: Windows (network half; a PTY needs POSIX) and Linux arm64.
+      # The simulation runs locally during development. In CI it covers only the platform this
+      # machine cannot be: Windows (network half; a PTY needs POSIX).
       - name: Simulate a printer (platform-only)
-        if: matrix.os != 'ubuntu-22.04'
+        if: matrix.os == 'windows-latest'
         run: node scripts/simulate.mjs

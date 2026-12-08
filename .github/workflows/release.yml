@@ -1,5 +1,5 @@
 # Release pipeline.
-#   - A v*.*.* tag: verify, then build Windows (NSIS) and Linux x64/arm64 (AppImage, deb, rpm),
+#   - A v*.*.* tag: verify, then build Windows (NSIS) and Linux x64 (AppImage, deb, rpm),
 #     signed for the updater, and attach them with latest.json to a DRAFT GitHub release whose text
 #     is the CHANGELOG section. Publish it by hand after a look.
 #   - workflow_dispatch: the same verify and build, uploaded as workflow artifacts, no release.
@@ -62,8 +62,6 @@ jobs:
         include:
           - os: ubuntu-22.04
             name: linux-x64
-          - os: ubuntu-22.04-arm
-            name: linux-arm64
           - os: windows-latest
             name: windows
     runs-on: ${{ matrix.os }}

@@ -397,6 +397,7 @@ app-local, and they must keep working when the API is exactly what failed.
 - **Definition of done for 1.0:** all CI green on Linux x64, Linux arm64 and Windows; the smoke test
   green on all three; a signed draft release whose AppImage installs, prints a test page, updates to
   itself (version bump in a scratch repo is acceptable evidence), and rolls back to the kept copy.
+  (arm64 dropped 2026-12-08 — *Release and distribution* below.)
 
 ## 8. Release and distribution
 
@@ -406,6 +407,11 @@ app-local, and they must keep working when the API is exactly what failed.
 - CI matrix: `ubuntu-22.04`, `ubuntu-22.04-arm` (confirmed hosted runner; a real Pi still gets the
   manual check), `windows-latest`; `cargo test`, `clippy -D warnings`, `pnpm generate`, script tests,
   smoke test, AppImage checks.
+- **2026-12-08: the arm64 target is dropped.** The `ubuntu-22.04-arm` runner's `ports.ubuntu.com`
+  mirror serves a `jammy-updates` index whose `gst-plugins-base1.0` packages return 404, so the job
+  cannot install its system libraries (twice in a row, exit 100). The owner ruled arm builds out
+  rather than pin or patch the mirror. Releases carry x86_64 only and `latest.json` has no
+  `linux-aarch64` entry; a real Pi is no longer a supported install.
 - Required secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The owner
   generates them (`pnpm tauri signer generate`); the public key is committed in `tauri.conf.json`.
   Losing the private key means no further updates for installed copies — the Guide says so.

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing the menu entry clears it from that cache too, so nothing names an icon whose file is gone. @vhidvz
 - The Linux release signs and uploads the repacked AppImage, so the shipped build starts on a current Mesa. @vhidvz
 
+### Changed
+
+- Linux releases are x86_64 only: the arm64 build is dropped. @vhidvz
+
 ## [1.0.2] - 2026-12-08
 
 ### Added
