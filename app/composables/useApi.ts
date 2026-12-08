@@ -152,6 +152,11 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
 
 let base: Promise<string> | undefined
 
+/** After a port change the cached address is stale; the next call resolves it again. */
+export function resetApiBase() {
+  base = undefined
+}
+
 async function resolveBase(): Promise<string> {
   const fromQuery = new URLSearchParams(window.location.search).get('api')
   if (fromQuery) return fromQuery

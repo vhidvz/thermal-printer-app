@@ -199,6 +199,7 @@ pub fn run() {
             console::auth::auth_lock,
             console::auth::auth_set_password,
             console::auth::auth_remove_password,
+            console::auth::auth_set_idle,
             console::diagnostics::diagnostics_export,
             console::install::install_status,
             console::install::install_apply,

@@ -186,6 +186,22 @@ pub fn lock(state: &Shared) -> AuthStatus {
     status(state)
 }
 
+/// The idle window, in minutes, for a console that already has a password.
+pub fn set_idle(state: &Shared, minutes: u32) -> Result<AuthStatus, String> {
+    require_unlocked(state)?;
+    if !(MIN_IDLE_MINUTES..=MAX_IDLE_MINUTES).contains(&minutes) {
+        return Err(format!(
+            "the auto-lock must be {MIN_IDLE_MINUTES} to {MAX_IDLE_MINUTES} minutes"
+        ));
+    }
+    let mut settings = state.settings.read().expect("settings lock").clone();
+    let auth = settings.auth.as_mut().ok_or("no password is set")?;
+    auth.idle_minutes = minutes;
+    state.store.save(&settings).map_err(|e| e.to_string())?;
+    *state.settings.write().expect("settings lock") = settings;
+    Ok(status(state))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

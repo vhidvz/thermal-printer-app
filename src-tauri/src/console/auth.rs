@@ -35,3 +35,8 @@ pub fn auth_remove_password(
 ) -> Result<AuthStatus, String> {
     auth::remove_password(state.inner(), &current)
 }
+
+#[tauri::command]
+pub fn auth_set_idle(state: State<'_, Shared>, minutes: u32) -> Result<AuthStatus, String> {
+    auth::set_idle(state.inner(), minutes)
+}
