@@ -99,6 +99,9 @@ pub async fn check_for(
     state: &Shared,
     manual: bool,
 ) -> Result<Option<UpdateInfo>, String> {
+    if !manual && !state.settings.read().expect("settings lock").update.auto {
+        return Ok(None);
+    }
     let update = app
         .updater()
         .map_err(|e| format!("the updater is not configured: {e}"))?

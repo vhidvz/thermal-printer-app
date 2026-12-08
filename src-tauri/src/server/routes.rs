@@ -400,6 +400,8 @@ pub async fn check_printer(
         status: crate::status::PrinterStatus::Unknown,
         detail: Some(detail),
     };
+    // The printer's wire is one: a check must not write its status query into a receipt's raster.
+    let _turn = state.jobs.connections().turn(&target).await;
     let result = match crate::transport::open(&target, std::path::Path::new(".")) {
         Ok(transport) => match transport.status().await {
             Ok(status) => CheckResult {
@@ -480,8 +482,9 @@ pub async fn write_settings(
             "the console holds a password; its own window is the only place settings change",
         );
     }
-    // Saved first: settings that cannot be written are not put in force either.
-    match crate::console::settings::save_settings(&state, input) {
+    // Saved first: settings that cannot be written are not put in force either. A port change
+    // rebinds the listener, so the host guard and the console never disagree about the port.
+    match crate::console::settings::save_settings_and_apply(&state, input).await {
         Ok(view) => {
             *state.problem.write().expect("problem lock") = None;
             Json(view).into_response()
@@ -1033,6 +1036,27 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["reachable"], false);
         assert_eq!(body["status"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn a_connection_check_waits_for_the_printer_turn() {
+        let h = harness(true);
+        let target = h.state.settings.read().unwrap().printers[0].target.clone();
+        let guard = h.state.jobs.connections().turn(&target).await;
+        let check = call(
+            &h,
+            post(
+                "/api/v1/printers/test",
+                Some("tauri://localhost"),
+                serde_json::json!({ "printer": "counter" }),
+            ),
+        );
+        let result = tokio::time::timeout(std::time::Duration::from_millis(80), check).await;
+        assert!(
+            result.is_err(),
+            "the check ran while a receipt held the printer"
+        );
+        drop(guard);
     }
 
     #[tokio::test]

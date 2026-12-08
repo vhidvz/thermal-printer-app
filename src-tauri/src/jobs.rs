@@ -116,6 +116,8 @@ struct Shared {
     /// Where the log is kept; `None` for tests and for a queue that must not touch disk.
     path: Option<PathBuf>,
     persist_warned: AtomicBool,
+    /// One writer at a time: two printers finishing together must not interleave one temp file.
+    persist_lock: Mutex<()>,
 }
 
 /// A held `job_id` claim; on drop it leaves the map clean when nobody else waits on it.
@@ -174,6 +176,7 @@ impl JobQueue {
                 window,
                 path,
                 persist_warned: AtomicBool::new(false),
+                persist_lock: Mutex::new(()),
             }),
             connections: Arc::new(crate::connections::Connections::default()),
         }
@@ -427,6 +430,9 @@ impl Shared {
         let Some(path) = &self.path else {
             return;
         };
+        // The snapshot and the write happen under one lock, so the file always ends on the last
+        // complete state and two printers finishing together never share the temp file.
+        let _guard = self.persist_lock.lock().expect("persist lock");
         let records: Vec<JobRecord> = self
             .inner
             .lock()
@@ -982,6 +988,33 @@ mod tests {
         assert!(!q.wait_idle(Duration::from_millis(20)).await);
         run.await.unwrap().unwrap();
         assert!(q.wait_idle(Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn a_concurrent_log_write_stays_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        let fake = Arc::new(Fake::default());
+        let q = Arc::new(queue_at(path.clone(), fake.clone()));
+        let mut tasks = Vec::new();
+        for i in 0..24u8 {
+            let q = q.clone();
+            let printer = PrinterTarget {
+                name: format!("XP-{i}"),
+                ..target()
+            };
+            tasks.push(tokio::spawn(async move {
+                q.submit(&printer, request(None)).await.unwrap()
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let records: Vec<JobRecord> = serde_json::from_str(&text).expect("the log is not readable");
+        assert_eq!(records.len(), 24, "the log lost a job");
+        let reloaded = JobQueue::with_store(Arc::new(|_| unreachable!()), IDEMPOTENCY_WINDOW, path);
+        assert_eq!(reloaded.recent(100).len(), 24);
     }
 
     #[tokio::test]

@@ -223,19 +223,8 @@ function setUpdateAuto(value: boolean) {
 
 async function applyPort() {
   await withForm((input) => (input.port = port.value))
-  try {
-    await invokeRestart()
-    resetApiBase()
-    await shell.refreshShell()
-    toast('ok', t('serving'))
-  } catch (e) {
-    toast('error', e instanceof Error ? e.message : String(e))
-  }
-}
-
-async function invokeRestart() {
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('api_restart')
+  await shell.refreshShell()
+  toast('ok', t('serving'))
 }
 
 async function setPassword() {
@@ -322,11 +311,22 @@ async function restore(event: Event) {
   if (!file) return
   try {
     const text = await file.text()
+    const backup = JSON.parse(text) as { settings?: { printers?: { id: string; label?: string }[]; allowed_origins?: string[] } }
+    const printers = backup.settings?.printers?.map((printer) => printer.id).join(', ') || t('none')
+    const sites = backup.settings?.allowed_origins?.length ?? 0
+    const currentPrinters = store.settings.value?.printers.map((printer) => printer.id).join(', ') || t('none')
+    const summary =
+      lang === 'fa'
+        ? `این پشتیبان چاپگرها را به «${printers}» و سایت‌ها را به ${sites} نشانی تغییر می‌دهد (اکنون: ${currentPrinters}). ادامه می‌دهید؟`
+        : `This backup changes the printers to “${printers}” and the sites to ${sites} addresses (now: ${currentPrinters}). Continue?`
+    if (!window.confirm(summary)) return
     const base64 = btoa(String.fromCharCode(...new TextEncoder().encode(text)))
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('console_restore', { data: base64 })
     await store.refresh()
     loadForm()
+    resetApiBase()
+    await shell.refreshShell()
     toast('ok', t('saved'))
   } catch (e) {
     toast('error', e instanceof Error ? e.message : String(e))
@@ -335,12 +335,14 @@ async function restore(event: Event) {
 
 async function reset(scope: 'print-defaults' | 'all') {
   if (!auth.requireUnlock()) return
-  if (!window.confirm(t('resetKept'))) return
+  if (!window.confirm(t(scope === 'print-defaults' ? 'resetPrintConfirm' : 'resetAllConfirm'))) return
   try {
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('console_reset', { scope })
     await store.refresh()
     loadForm()
+    resetApiBase()
+    await shell.refreshShell()
     toast('ok', t('saved'))
   } catch (e) {
     toast('error', e instanceof Error ? e.message : String(e))

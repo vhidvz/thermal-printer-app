@@ -179,6 +179,7 @@ const form = ref<SettingsInput | null>(null)
 const found = ref<PrinterInfo[]>([])
 const searching = ref(false)
 const checkMessage = ref('')
+const readings = ref<Record<string, PrinterStatus>>({})
 const manual = reactive({
   kind: 'network' as TransportKind,
   name: '',
@@ -190,7 +191,22 @@ onMounted(async () => {
   await store.refresh()
   form.value = store.input()
   await search()
+  await loadStatuses()
+  statusTimer = setInterval(loadStatuses, 30_000)
 })
+
+onBeforeUnmount(() => clearInterval(statusTimer))
+
+let statusTimer: ReturnType<typeof setInterval> | undefined
+
+async function loadStatuses() {
+  try {
+    const list = await api.printerStatus()
+    for (const reading of list) readings.value[reading.id] = reading.status
+  } catch {
+    /* the health cache still has the last value */
+  }
+}
 
 function freeId(): string {
   const taken = new Set(form.value?.printers.map((printer) => printer.id))
@@ -264,6 +280,7 @@ async function save() {
   try {
     await store.save(form.value)
     form.value = store.input()
+    await loadStatuses()
     toast('ok', t('saved'))
   } catch (e) {
     toast('error', e instanceof Error ? e.message : String(e))
@@ -271,7 +288,7 @@ async function save() {
 }
 
 function stateOf(id: string): PrinterStatus | null {
-  return health.value?.printers.find((printer) => printer.id === id)?.status ?? null
+  return readings.value[id] ?? health.value?.printers.find((printer) => printer.id === id)?.status ?? null
 }
 
 function toneOf(status: PrinterStatus) {

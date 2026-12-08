@@ -30,8 +30,8 @@
           <span class="data-label">{{ t('defaultPrinterCard') }}</span>
           <StatusPill
             v-if="defaultPrinter"
-            :tone="statusTone(defaultPrinter.status)"
-            :label="t(defaultPrinter.status)"
+            :tone="statusTone(statusOf(defaultPrinter))"
+            :label="t(statusOf(defaultPrinter))"
           />
         </div>
         <div class="text-base text-paper">{{ defaultPrinter?.label || defaultPrinter?.id || t('noPrinterYet') }}</div>
@@ -82,7 +82,7 @@
           v-for="printer in health.printers"
           :key="printer.id"
           :printer="printer"
-          :status="printer.status"
+          :status="statusOf(printer)"
           :is-default="health.default_printer === printer.id"
           :busy="busy === printer.id"
           :message="messages[printer.id]"
@@ -117,6 +117,20 @@ const health = useState<Health | null>('health', () => null)
 const jobs = ref<JobRecord[]>([])
 const busy = ref('')
 const messages = reactive<Record<string, string>>({})
+const readings = ref<Record<string, PrinterStatus>>({})
+
+function statusOf(printer: HealthPrinter): PrinterStatus {
+  return readings.value[printer.id] ?? printer.status
+}
+
+async function loadStatuses() {
+  try {
+    const list = await api.printerStatus()
+    for (const reading of list) readings.value[reading.id] = reading.status
+  } catch {
+    /* the health cache still has the last value */
+  }
+}
 
 const defaultPrinter = computed(
   () => health.value?.printers.find((printer) => printer.id === health.value?.default_printer) ?? null,
@@ -157,6 +171,7 @@ async function runTest(printer: HealthPrinter) {
   } finally {
     busy.value = ''
     await load()
+    await loadStatuses()
   }
 }
 
@@ -171,6 +186,7 @@ async function runSample(printer: HealthPrinter) {
   } finally {
     busy.value = ''
     await load()
+    await loadStatuses()
   }
 }
 
@@ -178,6 +194,7 @@ async function runCheck(printer: HealthPrinter) {
   busy.value = printer.id
   try {
     const result = await api.checkPrinter({ printer: printer.id })
+    readings.value[printer.id] = result.status
     messages[printer.id] = result.reachable
       ? t('reachable')
       : `${t('unreachable')}${result.detail ? `: ${result.detail}` : ''}`
@@ -210,9 +227,15 @@ async function openDocs() {
 }
 
 let timer: ReturnType<typeof setInterval> | undefined
+let statusTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   await Promise.all([load(), settingsStore.refresh()])
+  await loadStatuses()
   timer = setInterval(load, 6000)
+  statusTimer = setInterval(loadStatuses, 30_000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  clearInterval(statusTimer)
+})
 </script>

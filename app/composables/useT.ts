@@ -182,6 +182,8 @@ const fa = {
   resetPrint: 'فقط تنظیمات چاپ',
   resetAll: 'همهٔ تنظیمات',
   resetKept: 'چاپگرها، سایت‌ها و رمز در بازنشانی چاپ می‌مانند.',
+  resetPrintConfirm: 'فقط تنظیمات چاپ به پیش‌فرض برمی‌گردد؛ چاپگرها، سایت‌ها و رمز می‌مانند. ادامه می‌دهید؟',
+  resetAllConfirm: 'همهٔ چاپگرها و سایت‌های مجاز پاک می‌شوند؛ رمز می‌ماند. ادامه می‌دهید؟',
   package: 'نوع نصب',
   configDir: 'پوشهٔ تنظیمات',
   // job states
@@ -372,6 +374,8 @@ const en: Record<Key, string> = {
   resetPrint: 'Print settings only',
   resetAll: 'All settings',
   resetKept: 'A print-settings reset keeps printers, sites and the password.',
+  resetPrintConfirm: 'Only the print settings return to their defaults; printers, sites and the password stay. Continue?',
+  resetAllConfirm: 'Every printer and allowed site is removed; the password stays. Continue?',
   package: 'Install kind',
   configDir: 'Config folder',
   IN_FLIGHT: 'Printing',

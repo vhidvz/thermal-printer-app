@@ -1,4 +1,5 @@
-import { inTauri, invoke, useApi, type SettingsInput, type SettingsView } from './useApi'
+import { inTauri, invoke, resetApiBase, useApi, type SettingsInput, type SettingsView } from './useApi'
+import { useShell } from './useShell'
 
 /** The console's settings, read and written through Tauri inside the app, HTTP in the browser. */
 export function useSettings() {
@@ -35,9 +36,16 @@ export function useSettings() {
   }
 
   async function save(next: SettingsInput) {
-    settings.value = inTauri()
+    const before = settings.value?.port
+    const view = inTauri()
       ? await invoke<SettingsView>('console_settings_put', { body: next })
       : await api.saveSettings(next)
+    settings.value = view
+    // The backend rebinds the listener on a port change; the cached address is now stale.
+    if (before !== undefined && view.port !== before) {
+      resetApiBase()
+      await useShell().refreshShell()
+    }
   }
 
   return { settings, refresh, save, input }

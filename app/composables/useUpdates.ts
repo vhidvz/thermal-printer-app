@@ -16,6 +16,15 @@ export function useUpdates() {
 
   async function check(manual = false) {
     if (!inTauri()) return
+    if (!manual) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return
+      try {
+        const view = await invoke<{ update: { auto: boolean } }>('console_settings_get')
+        if (!view.update.auto) return
+      } catch {
+        return
+      }
+    }
     checking.value = true
     error.value = null
     try {

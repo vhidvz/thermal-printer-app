@@ -105,6 +105,7 @@
 
     <ToastHost />
     <UnlockDialog />
+    <UpdateDialog />
   </div>
 </template>
 

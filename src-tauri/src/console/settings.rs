@@ -80,6 +80,26 @@ pub fn save_settings(state: &Shared, input: SettingsInput) -> Result<SettingsVie
     Ok(view)
 }
 
+/// Saves, then moves the listener if the port changed — the console's base must never point at a
+/// port nothing answers on, and the host guard compares against the new port.
+pub async fn save_settings_and_apply(
+    state: &Shared,
+    input: SettingsInput,
+) -> Result<SettingsView, String> {
+    let before = state.settings.read().expect("settings lock").port;
+    let view = save_settings(state, input)?;
+    rebind_if_needed(state, before).await?;
+    Ok(view)
+}
+
+async fn rebind_if_needed(state: &Shared, before: u16) -> Result<(), String> {
+    let after = state.settings.read().expect("settings lock").port;
+    if after != before {
+        crate::server::restart(state).await?;
+    }
+    Ok(())
+}
+
 pub fn migration(state: &Shared) -> Option<MigrationNote> {
     state.migration.read().expect("migration lock").clone()
 }
@@ -119,12 +139,26 @@ pub fn restore(state: &Shared, data: &str) -> Result<SettingsView, String> {
     Ok(view)
 }
 
+pub async fn restore_and_apply(state: &Shared, data: &str) -> Result<SettingsView, String> {
+    let before = state.settings.read().expect("settings lock").port;
+    let view = restore(state, data)?;
+    rebind_if_needed(state, before).await?;
+    Ok(view)
+}
+
 pub fn reset(state: &Shared, scope: ResetScope) -> Result<SettingsView, String> {
     crate::auth::require_unlocked(state)?;
     let next = state.settings.read().expect("settings lock").reset(scope);
     state.store.save(&next).map_err(|e| e.to_string())?;
     let view = next.view();
     *state.settings.write().expect("settings lock") = next;
+    Ok(view)
+}
+
+pub async fn reset_and_apply(state: &Shared, scope: ResetScope) -> Result<SettingsView, String> {
+    let before = state.settings.read().expect("settings lock").port;
+    let view = reset(state, scope)?;
+    rebind_if_needed(state, before).await?;
     Ok(view)
 }
 
@@ -141,11 +175,12 @@ pub fn console_settings_get(state: State<'_, Shared>) -> SettingsView {
 }
 
 #[tauri::command]
-pub fn console_settings_put(
+pub async fn console_settings_put(
     state: State<'_, Shared>,
     body: SettingsInput,
 ) -> Result<SettingsView, String> {
-    save_settings(state.inner(), body)
+    let state = state.inner().clone();
+    save_settings_and_apply(&state, body).await
 }
 
 #[tauri::command]
@@ -164,13 +199,21 @@ pub fn console_backup(state: State<'_, Shared>) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn console_restore(state: State<'_, Shared>, data: String) -> Result<SettingsView, String> {
-    restore(state.inner(), &data)
+pub async fn console_restore(
+    state: State<'_, Shared>,
+    data: String,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    restore_and_apply(&state, &data).await
 }
 
 #[tauri::command]
-pub fn console_reset(state: State<'_, Shared>, scope: ResetScope) -> Result<SettingsView, String> {
-    reset(state.inner(), scope)
+pub async fn console_reset(
+    state: State<'_, Shared>,
+    scope: ResetScope,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    reset_and_apply(&state, scope).await
 }
 
 #[tauri::command]
@@ -275,6 +318,32 @@ mod tests {
         let second = free_port();
         state.settings.write().unwrap().port = second;
         server::restart(&state).await.unwrap();
+        let body = get(
+            second,
+            "/api/v1/health",
+            &format!("127.0.0.1:{second}"),
+            None,
+        )
+        .await;
+        assert!(body.contains("200 OK"), "{body}");
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", first))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_saved_port_change_moves_the_listener() {
+        let (_dir, state) = state();
+        let first = free_port();
+        state.settings.write().unwrap().port = first;
+        server::restart(&state).await.unwrap();
+        let body = get(first, "/api/v1/health", &format!("127.0.0.1:{first}"), None).await;
+        assert!(body.contains("200 OK"), "{body}");
+
+        let second = free_port();
+        let mut input = SettingsInput::from_settings(&state.settings.read().unwrap());
+        input.port = second;
+        save_settings_and_apply(&state, input).await.unwrap();
         let body = get(
             second,
             "/api/v1/health",
