@@ -12,6 +12,7 @@ pub mod escpos;
 pub mod install;
 pub mod jobs;
 pub mod logging;
+pub mod printer_ids;
 pub mod raster;
 pub mod server;
 pub mod settings;
@@ -176,16 +177,19 @@ fn announce_updated_install(app: &AppHandle) {
 /// The tray's test page goes to every printer, so a shop with two can see which is which.
 fn print_test_page(state: Shared) {
     tauri::async_runtime::spawn(async move {
-        let printers = state
-            .settings
-            .read()
-            .expect("settings lock")
-            .printers
-            .clone();
+        let printers: Vec<_> = {
+            let settings = state.settings.read().expect("settings lock");
+            let global = settings.global_profile();
+            settings
+                .printers
+                .iter()
+                .map(|printer| (printer.clone(), printer.profile(global).test_page_options()))
+                .collect()
+        };
         if printers.is_empty() {
             tracing::warn!("test page asked for with no printer chosen");
         }
-        for printer in printers {
+        for (printer, options) in printers {
             match escpos::test_page(printer.target.width_dots) {
                 Ok(page) => {
                     let record = state
@@ -193,7 +197,7 @@ fn print_test_page(state: Shared) {
                         .submit_bitmap(
                             &printer.target,
                             page,
-                            Default::default(),
+                            options,
                             None,
                             crate::jobs::JobSource::Tray,
                         )
@@ -246,6 +250,10 @@ pub fn run() {
             console::settings::console_reset,
             console::settings::api_restart,
             console::settings::app_info,
+            console::printers::printer_create,
+            console::printers::printer_update,
+            console::printers::printer_remove,
+            console::printers::printer_reinstate,
             console::auth::auth_status,
             console::auth::auth_unlock,
             console::auth::auth_lock,

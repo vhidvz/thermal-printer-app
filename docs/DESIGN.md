@@ -474,3 +474,82 @@ screens only with a stated reason — the six-screen structure is the contract.
     second receipt for a retried `job_id`.
 15. Backup never contains the password hash; reset defaults to keeping printers and origins, and
     never clears the password as a side effect.
+
+## 13. 1.1, phase 1: per-printer print settings, fixed ids, no loss on a downgrade
+
+1.1 makes the console a setup tool for the technician. Its first landing changes only the core, and
+the 1.0 console keeps working on it. This section records the decisions that stay true after the
+working design is gone.
+
+### 13.1 Print settings per printer (settings schema 2)
+
+- Each printer carries `print: { mode, threshold, cut, feed_lines }`. A print takes each value from
+  the request first, then from the printer, then from the global fields. The test page uses the
+  printer's `cut` and `feed_lines`, so the technician sees the cut they set.
+- **Migration 1 → 2** happens in memory when the file loads: every printer without `print` gets the
+  global values, so nothing prints differently. Nothing is written until the first save.
+- **`PUT /api/v1/settings` merges `print` by printer id.** A printer sent without `print` keeps its
+  stored settings, so a client that does not know the field cannot wipe them. A printer it adds
+  without `print` gets the shared values. No file this version writes holds a printer without
+  `print`, because that would look like a file an older version saved.
+- **Changing only the global fields still works the way it did in 1.0.** The 1.0 console sends each
+  printer back as it read it, plus the edited global fields. Every printer whose settings still equal
+  the old global values follows the change. A printer with settings of its own keeps them.
+- "Reset print settings" resets every printer's print settings as well as the global fields.
+- The test page uses each printer's `cut` and `feed_lines`. This applies both from the console and
+  from the tray.
+
+### 13.2 Printer ids never change
+
+- An id is derived once, when a printer is added through the printer commands: the Latin letters
+  and digits of the label, joined by `-`. A label with no Latin letter (Persian, or digits only) gets `printer-N`. A taken id gets `-2`,
+  `-3` and so on, always within 32 characters. Existing ids are never rewritten.
+- The console's printer commands (`printer_create`, `printer_update`, `printer_remove`,
+  `printer_reinstate`) are Tauri commands, and they are refused while the console is locked.
+  - A change carries no id; a body that names one is refused.
+  - Removing a printer returns what Undo needs: the printer, its position, and whether it was the
+    default.
+  - Undo puts the printer back under the same id, unless another printer took that id in the
+    meantime.
+- One gap stays open until the new console replaces the 1.0 screens: `PUT /api/v1/settings` and
+  `console_settings_put` still accept a changed id, because the 1.0 console edits ids there.
+- Labels are stored with the Persian forms of yeh and kaf (ی, ک).
+- The printer commands and the settings save go through one function. It takes the write lock, works
+  on a copy, validates and saves, and only then makes the copy current. On any error, nothing changes
+  in memory or on disk. Reset, restore, the password and the update check still write without
+  holding that lock (as in 1.0), so in rare cases a change made at the same moment can be lost.
+
+### 13.3 Going back to 1.0.3 loses nothing
+
+- **The global fields always hold the default printer's settings** (the first printer's when no
+  default is set). 1.0.3 knows only the global fields, so it prints that printer exactly as 1.1 did.
+- **`printer-profiles.json`** sits beside `settings.json`. It holds `{ written_by, global, profiles }`,
+  where each profile is `{ print, kind, name }`: a printer's settings and the connection they were
+  set for. It is written before the settings on every save, both atomically, and put back as it was
+  if the settings write then fails. 1.0.3 never reads or writes it.
+- **The first save keeps the file it replaces**, once: a 1.0 file as `settings.json.1.0.bak`, a 0.1
+  file as `settings.json.0.1.bak`. Neither copy is ever overwritten.
+- **Upgrading again.** A printer without `print` means an older version saved the file. This applies
+  to a version-2 file, and to a version-1 file that has a `printer-profiles.json` beside it.
+  - If the file's global values still equal the sidecar's, each such printer gets its settings back
+    from the sidecar (`restored`). That happens only for the printer they were set for: the same id
+    on the same connection, or the same connection under a new id (the 1.0.3 console can rename an
+    id). Two cases keep the shared values and are named in the notice: a printer whose id was reused
+    for another device (1.0.3 hands out the lowest free `printer-N`), and a printer the sidecar does
+    not know. An entry no printer took is copied to `printer-profiles.unmatched-<UTC stamp>.json`.
+  - If they differ, print settings were changed under 1.0.3, and that newer change stands. The
+    sidecar is copied to `printer-profiles.superseded-<UTC stamp>.json` (`superseded`).
+  - If the sidecar is missing, the printers keep the global values (`no_sidecar`). An unreadable
+    sidecar is copied to `printer-profiles.json.broken-<stamp>` and treated as missing.
+  - The version notice names the printers concerned and where any earlier settings are kept.
+- **No step deletes or overwrites a kept file.** A copy is made only if an identical one is not
+  already kept, and a name already in use is never reused.
+- **Gate:** `node scripts/downgrade-roundtrip.mjs --old <printd built from v1.0.3> --new <printd>`
+  runs two cases on a fresh folder:
+  - *restore*: 1.0.3 prints and saves, then 1.1 brings back each printer's settings.
+  - *supersede*: 1.0.3 changes the shared threshold, then 1.1 prints every printer with it and keeps
+    the earlier settings aside.
+  - *rename*: 1.0.3 renames an id, and the printer gets its settings back by its connection.
+  - *reuse*: 1.0.3 points an id at another device, which keeps the shared values while the earlier
+    settings are kept aside.
+  The gate exits 1 if `--old` writes per-printer settings.

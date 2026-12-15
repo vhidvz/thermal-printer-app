@@ -246,8 +246,11 @@ pub async fn print(
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let mut target = match settings.resolve(body.printer.as_deref()) {
-        Ok(printer) => printer.target,
+    let (mut target, profile) = match settings.resolve(body.printer.as_deref()) {
+        Ok(printer) => {
+            let profile = printer.profile(settings.global_profile());
+            (printer.target, profile)
+        }
         Err(e) => return unresolved(e),
     };
 
@@ -286,13 +289,13 @@ pub async fn print(
 
     let request = PrintRequest {
         png,
-        mode: body.mode.unwrap_or(settings.mode),
-        threshold: body.threshold.unwrap_or(settings.threshold),
+        mode: body.mode.unwrap_or(profile.mode),
+        threshold: body.threshold.unwrap_or(profile.threshold),
         options: PrintOptions {
-            cut: body.cut.unwrap_or(settings.cut),
+            cut: body.cut.unwrap_or(profile.cut),
             drawer: body.drawer.unwrap_or(false),
             copies,
-            feed_lines: body.feed_lines.unwrap_or(settings.feed_lines),
+            feed_lines: body.feed_lines.unwrap_or(profile.feed_lines),
         },
         job_id: body.job_id.filter(|id| !id.trim().is_empty()),
         origin,
@@ -303,17 +306,21 @@ pub async fn print(
     }
 }
 
-/// Prints the drawn test page at the printer's width.
+/// Prints the drawn test page at the printer's width, fed and cut as that printer's settings say.
 #[utoipa::path(post, path = "/api/v1/test", request_body = TestBody, responses((status = 200, body = JobRecord), (status = 409)))]
 pub async fn test_page(State(state): State<Shared>, body: Option<Json<TestBody>>) -> Response {
     let body = body.map(|Json(b)| b);
-    let resolved = state
-        .settings
-        .read()
-        .expect("settings lock")
-        .resolve(body.as_ref().and_then(|b| b.printer.as_deref()));
-    let mut target = match resolved {
-        Ok(printer) => printer.target,
+    let resolved = {
+        let settings = state.settings.read().expect("settings lock");
+        settings
+            .resolve(body.as_ref().and_then(|b| b.printer.as_deref()))
+            .map(|printer| {
+                let profile = printer.profile(settings.global_profile());
+                (printer.target, profile)
+            })
+    };
+    let (mut target, profile) = match resolved {
+        Ok(resolved) => resolved,
         Err(e) => return unresolved(e),
     };
     if let Some(width) = body.and_then(|b| b.width_dots) {
@@ -326,7 +333,7 @@ pub async fn test_page(State(state): State<Shared>, body: Option<Json<TestBody>>
                 .submit_bitmap(
                     &target,
                     page,
-                    PrintOptions::default(),
+                    profile.test_page_options(),
                     None,
                     JobSource::Test,
                 )
@@ -535,7 +542,7 @@ mod tests {
     use super::*;
     use crate::jobs::{default_opener, JobQueue};
     use crate::raster::tests::png;
-    use crate::settings::SettingsStore;
+    use crate::settings::{PrintProfile, SettingsStore};
     use crate::transport::TransportKind;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
@@ -574,6 +581,7 @@ mod tests {
                         baud: None,
                         flow: crate::transport::FlowControl::XonXoff,
                     },
+                    print: None,
                 })
                 .collect();
         }
@@ -962,6 +970,149 @@ mod tests {
         assert_eq!(body["code"], "LOCKED");
     }
 
+    /// The raster rows of a sandboxed job: the bytes of its first `GS v 0` band.
+    fn raster_rows(record: &serde_json::Value) -> Vec<u8> {
+        let path = record["sandbox_path"].as_str().expect("a sandbox path");
+        let bytes = std::fs::read(path).unwrap();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == [0x1D, 0x76, 0x30, 0x00])
+            .expect("a raster command");
+        let word = |i: usize| usize::from(u16::from_le_bytes([bytes[at + i], bytes[at + i + 1]]));
+        bytes[at + 8..at + 8 + word(4) * word(6)].to_vec()
+    }
+
+    fn grey_b64(level: u8) -> String {
+        base64::engine::general_purpose::STANDARD.encode(png(&RgbaImage::from_pixel(
+            64,
+            8,
+            Rgba([level, level, level, 255]),
+        )))
+    }
+
+    fn text_profile(threshold: u8, cut: Cut, feed_lines: u8) -> PrintProfile {
+        PrintProfile {
+            mode: Mode::Text,
+            threshold,
+            cut,
+            feed_lines,
+        }
+    }
+
+    #[tokio::test]
+    async fn print_resolves_request_then_printer_then_global() {
+        let h = harness(true);
+        {
+            let mut s = h.state.settings.write().unwrap();
+            s.threshold = 160;
+            s.printers[0].print = Some(text_profile(120, Cut::Partial, 4));
+        }
+        let print =
+            |body: serde_json::Value| post("/api/v1/print", Some("https://landau.ir"), body);
+        // Grey 140 is not below the counter's own 120: white.
+        let (_, record, _) = call(&h, print(serde_json::json!({ "image": grey_b64(140) }))).await;
+        assert!(raster_rows(&record).iter().all(|b| *b == 0), "{record}");
+        // The request's 200 beats the printer's 120: black.
+        let (_, record, _) = call(
+            &h,
+            print(serde_json::json!({ "image": grey_b64(140), "threshold": 200 })),
+        )
+        .await;
+        assert!(raster_rows(&record).iter().all(|b| *b == 0xFF), "{record}");
+        // The kitchen printer has no profile of its own and takes the global 160: black.
+        let (_, record, _) = call(
+            &h,
+            print(serde_json::json!({ "image": grey_b64(140), "printer": "kitchen" })),
+        )
+        .await;
+        assert!(raster_rows(&record).iter().all(|b| *b == 0xFF), "{record}");
+    }
+
+    #[tokio::test]
+    async fn the_test_page_uses_the_printers_cut_and_feed() {
+        let h = harness(true);
+        h.state.settings.write().unwrap().printers[0].print = Some(text_profile(160, Cut::None, 0));
+        let (status, record, _) = call(&h, post("/api/v1/test", None, serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let bytes = std::fs::read(record["sandbox_path"].as_str().unwrap()).unwrap();
+        // `ESC d 0` and nothing after it: no feed run, no `GS V` cut.
+        assert!(
+            bytes.ends_with(&[0x1B, 0x64, 0x00]),
+            "{:02X?}",
+            &bytes[bytes.len() - 8..]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_put_without_print_keeps_the_stored_profile() {
+        let h = harness(true);
+        let own = text_profile(120, Cut::Partial, 4);
+        h.state.settings.write().unwrap().printers[0].print = Some(own);
+        let current = h.state.settings.read().unwrap().clone();
+        // What a client that does not know the field sends: the printers with no `print`.
+        let mut input = serde_json::to_value(SettingsInput::from_settings(&current)).unwrap();
+        for printer in input["printers"].as_array_mut().unwrap() {
+            printer.as_object_mut().unwrap().remove("print");
+        }
+        let request = Request::put("/api/v1/settings")
+            .header("content-type", "application/json")
+            .header("origin", "http://tauri.localhost")
+            .body(Body::from(input.to_string()))
+            .unwrap();
+        let (status, body, _) = call(&h, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            h.state.settings.read().unwrap().printers[0].print,
+            Some(own)
+        );
+        assert_eq!(h.state.store.load().settings.printers[0].print, Some(own));
+    }
+
+    #[tokio::test]
+    async fn a_put_changing_the_global_fields_moves_every_printer_that_followed_them() {
+        let h = harness(true);
+        let global = h.state.settings.read().unwrap().global_profile();
+        let own = PrintProfile {
+            threshold: 120,
+            ..global
+        };
+        {
+            let mut s = h.state.settings.write().unwrap();
+            s.printers[0].print = Some(global);
+            s.printers[1].print = Some(own);
+        }
+        // What the 1.0 console sends: every printer as it read it, and a new global value.
+        let mut next = h.state.settings.read().unwrap().clone();
+        next.threshold = 90;
+        let (status, body, _) = call(&h, put_settings(&next)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let s = h.state.settings.read().unwrap();
+        assert_eq!(s.threshold, 90);
+        assert_eq!(s.printers[0].print.map(|p| p.threshold), Some(90));
+        assert_eq!(s.printers[1].print, Some(own));
+    }
+
+    #[tokio::test]
+    async fn a_printer_added_through_the_1_0_console_gets_the_shared_settings() {
+        let h = harness(true);
+        let mut next = h.state.settings.read().unwrap().clone();
+        next.threshold = 140;
+        // The 1.0 console's add(): a new printer with no `print`, the shared fields beside it.
+        let mut added = next.printers[1].clone();
+        added.id = "bar".into();
+        added.print = None;
+        next.printers.push(added);
+        let (status, body, _) = call(&h, put_settings(&next)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["printers"][2]["print"]["threshold"], 140);
+        let loaded = h.state.store.load();
+        assert_eq!(
+            loaded.settings.printers[2].print.map(|p| p.threshold),
+            Some(140)
+        );
+        assert!(loaded.migration.is_none(), "{:?}", loaded.migration);
+    }
+
     #[tokio::test]
     async fn a_print_records_the_origin_it_came_from() {
         let h = harness(true);
@@ -992,6 +1143,7 @@ mod tests {
                 baud: None,
                 flow: crate::transport::FlowControl::XonXoff,
             },
+            print: None,
         }];
         let request = Request::get("/api/v1/printers/status")
             .header("origin", "tauri://localhost")

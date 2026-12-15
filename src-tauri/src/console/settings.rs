@@ -4,7 +4,8 @@ use crate::escpos::Cut;
 use crate::raster::Mode;
 use crate::server::Shared;
 use crate::settings::{
-    Appearance, MigrationNote, NamedPrinter, ResetScope, Settings, SettingsView,
+    keep_stored_profiles, Appearance, MigrationNote, NamedPrinter, ResetScope, Settings,
+    SettingsView,
 };
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -47,14 +48,32 @@ impl SettingsInput {
     }
 
     fn apply(&self, settings: &mut Settings) {
+        let stored_global = settings.global_profile();
+        let mut printers = self.printers.clone();
+        keep_stored_profiles(&mut printers, &settings.printers);
         settings.port = self.port;
         settings.allowed_origins = self.allowed_origins.clone();
-        settings.printers = self.printers.clone();
         settings.default_printer = self.default_printer.clone();
         settings.mode = self.mode;
         settings.threshold = self.threshold;
         settings.cut = self.cut;
         settings.feed_lines = self.feed_lines;
+        // A client that edits only the global fields (the 1.0 console) means every printer printing
+        // with them, as 1.0 did: a printer whose profile still equals the old globals follows the
+        // change; one with settings of its own keeps them.
+        let global = settings.global_profile();
+        if global != stored_global {
+            for printer in &mut printers {
+                if printer.print == Some(stored_global) {
+                    printer.print = Some(global);
+                }
+            }
+        }
+        // A printer the client added without print settings prints with the shared ones, as in 1.0.
+        for printer in &mut printers {
+            printer.print.get_or_insert(global);
+        }
+        settings.printers = printers;
         settings.autostart = self.autostart;
         settings.language = self.language.clone();
         settings.appearance = self.appearance;
@@ -67,17 +86,35 @@ pub fn read_settings(state: &Shared) -> SettingsView {
     state.settings.read().expect("settings lock").view()
 }
 
-/// Replaces the editable settings, refusing anything the app cannot run with; the file is written
-/// before the answer, so a failed save changes nothing.
-pub fn save_settings(state: &Shared, input: SettingsInput) -> Result<SettingsView, String> {
+/// Applies `change` to a copy of the settings, mirrors the default printer's print settings into
+/// the global fields, validates and writes it, and only then makes it current: on any error nothing
+/// changes, in memory or on disk. The write lock is held throughout, so two changes made at once
+/// never overwrite each other.
+pub fn modify_settings<R>(
+    state: &Shared,
+    change: impl FnOnce(&mut Settings) -> Result<R, String>,
+) -> Result<(SettingsView, R), String> {
     crate::auth::require_unlocked(state)?;
-    let mut next = state.settings.read().expect("settings lock").clone();
-    input.apply(&mut next);
+    let mut current = state.settings.write().expect("settings lock");
+    let mut next = current.clone();
+    let result = change(&mut next)?;
+    next.fill_missing_profiles();
+    next.mirror_default_profile();
     next.validate().map_err(|e| e.to_string())?;
     state.store.save(&next).map_err(|e| e.to_string())?;
     let view = next.view();
-    *state.settings.write().expect("settings lock") = next;
-    Ok(view)
+    *current = next;
+    Ok((view, result))
+}
+
+/// Replaces the editable settings, refusing anything the app cannot run with; the file is written
+/// before the answer, so a failed save changes nothing.
+pub fn save_settings(state: &Shared, input: SettingsInput) -> Result<SettingsView, String> {
+    modify_settings(state, |next| {
+        input.apply(next);
+        Ok(())
+    })
+    .map(|(view, ())| view)
 }
 
 /// Saves, then moves the listener if the port changed — the console's base must never point at a

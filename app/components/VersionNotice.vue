@@ -10,6 +10,7 @@
       </span>
       <button type="button" class="btn-ghost shrink-0 text-xs" @click="ack">{{ t('confirm') }}</button>
     </div>
+    <p v-for="line in lines" :key="line" class="mt-2">{{ line }}</p>
     <p class="mt-2 font-mono text-[0.6875rem] ltr">
       schema {{ note.from }} → {{ note.to }} · {{ note.path }}
     </p>
@@ -18,16 +19,11 @@
 
 <script setup lang="ts">
 import { inTauri, invoke } from '~/composables/useApi'
-
-interface MigrationNote {
-  from: number
-  to: number
-  path: string
-  backup: string | null
-}
+import { noticeLines, type MigrationNote } from '~/utils/migration'
 
 const { t } = useT()
 const note = ref<MigrationNote | null>(null)
+const lines = computed(() => (note.value ? noticeLines(note.value) : []))
 
 onMounted(async () => {
   if (!inTauri()) return

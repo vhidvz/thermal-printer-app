@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each printer keeps its own print settings; a 1.0 file migrates with every printer on the shared ones it printed with. @vhidvz
+- Printers added through the new printer commands get an id from the label that later edits never change. @vhidvz
+- Going back to 1.0.3 and forward again loses no print settings: `printer-profiles.json` keeps each printer's. @vhidvz
+
+### Changed
+
+- The test page, from the console or the tray, feeds and cuts as the printer is set up, not with the defaults. @vhidvz
+
 ## [1.0.3] - 2026-12-08
 
 ### Fixed

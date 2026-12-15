@@ -140,7 +140,10 @@ printd --settings /path/to/settings.json
 ```
 
 The desktop app keeps its settings in `<config dir>/thermal-printer/settings.json`, its job history in
-`jobs.json` beside it, and a daily log in `logs/`.
+`jobs.json` beside it, and a daily log in `logs/`. Each printer's print settings are also written to
+`printer-profiles.json` beside the settings, so going back to an older version and forward again loses
+none of them. The file a newer version first replaces is kept once, as `settings.json.1.0.bak` (or
+`.0.1.bak`).
 
 ## Build from source
 
@@ -173,6 +176,10 @@ that `latest.json` carries all three platforms.
   `ORIGIN_NOT_ALLOWED`.
 - **Settings were corrupt** — a `settings.json.broken-<stamp>` copy is kept and defaults are used
   until you save.
+- **Went back to 1.0.3 and forward again** — each printer's print settings come back from
+  `printer-profiles.json`. If the shared print settings were changed under 1.0.3, every printer
+  prints with them. The earlier settings stay in `printer-profiles.superseded-<stamp>.json`, and the
+  notice says so.
 - **Password forgotten** — remove the `auth` block from `settings.json` and restart; the lock deters a
   passer-by, it is not encryption.
 - **No paper / cover open / offline** — the printer card shows the state when the printer answers.
