@@ -1,5 +1,8 @@
 // The console talks to the same local API a web page does. Inside the app the address comes from
 // the Rust side (`api_base`); in a plain browser during development, from `?api=` or the default.
+// Console-only operations are commands inside the app; in a plain browser they are HTTP routes that
+// need the console token (`?token=`, the contents of console.token beside settings.json).
+import { consoleToken } from '~/utils/consoleToken'
 
 export type TransportKind = 'windows-spooler' | 'cups-raw' | 'device' | 'serial' | 'network' | 'sandbox'
 export type Mode = 'text' | 'photo'
@@ -164,11 +167,25 @@ async function resolveBase(): Promise<string> {
   return 'http://127.0.0.1:14380'
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+const TOKEN_KEY = 'thermal-printer.console-token'
+
+/** The `x-console-token` header for a console-only route, when this tab has a token. */
+function consoleHeaders(): Record<string, string> {
+  const token = consoleToken(window.location.search, window.sessionStorage.getItem(TOKEN_KEY))
+  if (!token) return {}
+  window.sessionStorage.setItem(TOKEN_KEY, token)
+  return { 'x-console-token': token }
+}
+
+async function request<T>(path: string, init?: RequestInit, consoleOnly = false): Promise<T> {
   base ??= resolveBase()
   const res = await fetch(`${await base}${path}`, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: {
+      'content-type': 'application/json',
+      ...(consoleOnly ? consoleHeaders() : {}),
+      ...(init?.headers ?? {}),
+    },
   })
   const body = await res.json().catch(() => undefined)
   if (!res.ok) {
@@ -189,7 +206,17 @@ export function useApi() {
     printerStatus: () =>
       request<{ printers: PrinterState[] }>('/api/v1/printers/status').then((r) => r.printers),
     checkPrinter: (body: { printer?: string; kind?: TransportKind; name?: string }) =>
-      request<CheckResult>('/api/v1/printers/test', { method: 'POST', body: JSON.stringify(body) }),
+      inTauri()
+        ? invoke<CheckResult>('printer_check', {
+            req: body.printer
+              ? { printer: body.printer }
+              : { target: { kind: body.kind, name: body.name, width_dots: 576, baud: null, flow: 'xon-xoff' } },
+          })
+        : request<CheckResult>(
+            '/api/v1/printers/test',
+            { method: 'POST', body: JSON.stringify(body) },
+            true,
+          ),
     testPage: (printer?: string) =>
       request<JobRecord>('/api/v1/test', {
         method: 'POST',
@@ -198,11 +225,16 @@ export function useApi() {
     print: (image: string, extra: Record<string, unknown> = {}) =>
       request<JobRecord>('/api/v1/print', { method: 'POST', body: JSON.stringify({ image, ...extra }) }),
     jobs: (limit = 50) => request<{ jobs: JobRecord[] }>(`/api/v1/jobs?limit=${limit}`).then((r) => r.jobs),
-    clearJobs: () => request<void>('/api/v1/jobs', { method: 'DELETE' }),
-    diagnostics: () => request<Record<string, unknown>>('/api/v1/diagnostics'),
-    settings: () => request<SettingsView>('/api/v1/settings'),
+    clearJobs: () =>
+      inTauri() ? invoke<void>('jobs_clear') : request<void>('/api/v1/jobs', { method: 'DELETE' }, true),
+    diagnostics: () => request<Record<string, unknown>>('/api/v1/diagnostics', undefined, true),
+    settings: () => request<SettingsView>('/api/v1/settings', undefined, true),
     saveSettings: (settings: SettingsInput) =>
-      request<SettingsView>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+      request<SettingsView>(
+        '/api/v1/settings',
+        { method: 'PUT', body: JSON.stringify(settings) },
+        true,
+      ),
     base: async () => (base ??= resolveBase()),
   }
 }

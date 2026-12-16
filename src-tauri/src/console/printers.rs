@@ -1,5 +1,6 @@
 //! Adding, changing and removing one printer, through Tauri. The id is assigned here, once.
 
+use crate::checks::{check_connection, CheckResult};
 use crate::console::settings::modify_settings;
 use crate::printer_ids::{derive_id, normalize_label};
 use crate::server::Shared;
@@ -32,6 +33,44 @@ pub struct PrinterPatch {
     /// `true` makes this printer the default; `false` changes nothing — a printer stops being the
     /// default when another one becomes it.
     pub make_default: Option<bool>,
+}
+
+/// What to check: a configured printer by its id, or a connection not saved yet.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CheckRequest {
+    Saved {
+        printer: String,
+    },
+    /// Checked exactly as given — a serial draft's own speed and handshaking included.
+    Draft {
+        target: PrinterTarget,
+    },
+}
+
+/// Opens the printer without printing. Allowed while the console is locked, as printing is.
+pub async fn check(state: &Shared, req: CheckRequest) -> Result<CheckResult, String> {
+    let target = match req {
+        CheckRequest::Saved { printer } => {
+            state
+                .settings
+                .read()
+                .expect("settings lock")
+                .resolve(Some(&printer))
+                .map_err(|e| e.to_string())?
+                .target
+        }
+        CheckRequest::Draft { target } => target,
+    };
+    Ok(check_connection(state, &target).await)
+}
+
+#[tauri::command]
+pub async fn printer_check(
+    state: State<'_, Shared>,
+    req: CheckRequest,
+) -> Result<CheckResult, String> {
+    check(&state, req).await
 }
 
 /// What a removal took away, so the console can put it back exactly (Undo).
@@ -477,5 +516,77 @@ mod tests {
             state.settings.read().unwrap().printers[0].target.width_dots,
             576
         );
+    }
+
+    #[test]
+    fn a_check_request_names_a_saved_printer_or_carries_a_draft() {
+        let saved: CheckRequest =
+            serde_json::from_value(serde_json::json!({ "printer": "counter" })).unwrap();
+        assert!(matches!(saved, CheckRequest::Saved { ref printer } if printer == "counter"));
+        let draft: CheckRequest = serde_json::from_value(serde_json::json!({
+            "target": { "kind": "serial", "name": "/dev/ttyUSB0", "width_dots": 576, "baud": 19200, "flow": "rts-cts" }
+        }))
+        .unwrap();
+        assert!(
+            matches!(draft, CheckRequest::Draft { ref target } if target.baud == Some(19200) && target.flow == FlowControl::RtsCts)
+        );
+    }
+
+    #[tokio::test]
+    async fn checking_a_printer_that_is_not_configured_is_an_error() {
+        let (_dir, state) = state();
+        let err = check(
+            &state,
+            CheckRequest::Saved {
+                printer: "nope".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("nope"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_saved_printer_is_checked_on_its_configured_connection() {
+        let (dir, state) = state();
+        let mut counter = draft("Counter");
+        counter.target = PrinterTarget {
+            kind: TransportKind::Sandbox,
+            name: dir.path().join("out").display().to_string(),
+            ..target(576)
+        };
+        create_printer(&state, counter).unwrap();
+        let result = check(
+            &state,
+            CheckRequest::Saved {
+                printer: "counter".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(result.reachable, "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_check_stays_available_while_locked() {
+        // 1.0 rule: printing, test pages and checks work while the console is locked.
+        let (_dir, state) = state();
+        state.settings.write().unwrap().auth = Some(Auth {
+            hash: crate::auth::hash_password("secret-123").unwrap(),
+            idle_minutes: 15,
+        });
+        let result = check(
+            &state,
+            CheckRequest::Draft {
+                target: PrinterTarget {
+                    kind: TransportKind::Network,
+                    name: "127.0.0.1:1".into(),
+                    ..target(576)
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!result.reachable);
     }
 }

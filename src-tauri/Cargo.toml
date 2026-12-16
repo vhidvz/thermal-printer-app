@@ -55,6 +55,8 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+# The mock runtime, so a test can ask the compiled permissions which window may call which command.
+tauri = { version = "2", features = ["test"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 

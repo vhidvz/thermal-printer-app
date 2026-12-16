@@ -12,10 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each printer keeps its own print settings; a 1.0 file migrates with every printer on the shared ones it printed with. @vhidvz
 - Printers added through the new printer commands get an id from the label that later edits never change. @vhidvz
 - Going back to 1.0.3 and forward again loses no print settings: `printer-profiles.json` keeps each printer's. @vhidvz
+- A print answers `replayed: true` when its `job_id` repeats an earlier print, and `false` for a new one. @vhidvz
 
 ### Changed
 
 - The test page, from the console or the tray, feeds and cuts as the printer is set up, not with the defaults. @vhidvz
+- A request wider than the printer prints scaled to the printer's width, with a warning, instead of overflowing. @vhidvz
+- Settings, diagnostics, clearing history and the check over HTTP need the token in `console.token`. @vhidvz
+- The app checks a connection and clears history through its own commands, granted to its window alone. @vhidvz
+
+### Fixed
+
+- A console in a plain browser can clear the history: the API's CORS now allows DELETE. @vhidvz
 
 ## [1.0.3] - 2026-12-08
 

@@ -6,7 +6,7 @@
 //
 // Linux/macOS run both; Windows runs the network half (a PTY needs a POSIX host).
 import { spawn } from 'node:child_process'
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -47,7 +47,9 @@ async function withPrintd(settings, run) {
   const base = `http://127.0.0.1:${settings.port}`
   try {
     if (!(await waitUp(base))) throw new Error(`printd did not start\n${stderr}`)
-    await run(base)
+    // The connection check is console-only: it takes the token printd wrote beside its settings.
+    const token = readFileSync(join(dir, 'console.token'), 'utf8').trim()
+    await run(base, { 'x-console-token': token })
   } finally {
     api.kill()
   }
@@ -98,11 +100,11 @@ async function network() {
         default_printer: 'net',
         language: 'en',
       },
-      async (base) => {
+      async (base, asConsole) => {
         const check = await (
           await fetch(`${base}/api/v1/printers/test`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...asConsole },
             body: JSON.stringify({ printer: 'net' }),
           })
         ).json()

@@ -30,6 +30,9 @@ async fn main() {
     let _log = init_tracing(path.parent().unwrap_or_else(|| std::path::Path::new(".")));
     let state = state::build(&path);
     tracing::info!("settings: {}", path.display());
+    // Once the port is held, `serve` writes console.token beside the settings and logs its place,
+    // never the token: console-only routes (settings, diagnostics, clearing the history, the
+    // connection check) need its contents in an `x-console-token` header.
     if let Err(e) = server::serve(state).await {
         tracing::error!("the API could not start: {e}");
         std::process::exit(1);
