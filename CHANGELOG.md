@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-16
+
 ### Added
 
 - Each printer keeps its own print settings; a 1.0 file migrates with every printer on the shared ones it printed with. @vhidvz
@@ -109,7 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
 - The console lists every printer with its own test buttons and sets the default. @vhidvz
 
-[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.3...HEAD
+[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.0...v1.0.1
