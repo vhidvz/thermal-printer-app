@@ -5,13 +5,16 @@
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
 
 pub mod auth;
+pub mod checks;
 pub mod connections;
 pub mod console;
+pub mod console_token;
 pub mod diagnostics;
 pub mod escpos;
 pub mod install;
 pub mod jobs;
 pub mod logging;
+pub mod printer_ids;
 pub mod raster;
 pub mod server;
 pub mod settings;
@@ -111,6 +114,81 @@ mod tests {
             .expect("a problem is recorded");
         assert!(problem.contains(&format!("127.0.0.1:{port}")), "{problem}");
     }
+    /// The commands `run` registers, read from its `generate_handler!` list.
+    fn registered_commands() -> Vec<&'static str> {
+        let source = include_str!("lib.rs");
+        // Split so this function's own text never matches.
+        let needle = concat!("invoke_handler(tauri::", "generate_handler![");
+        let start = source.find(needle).expect("a command list") + needle.len();
+        let end = start + source[start..].find(']').expect("the list's end");
+        source[start..end]
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|path| path.rsplit("::").next().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn only_the_main_window_reaches_the_app_commands() {
+        // The real permissions (the app manifest and capabilities/default.json, compiled into the
+        // context) decide before any command runs; a handler that only records what reached it
+        // proves them without running one.
+        use std::sync::{Arc, Mutex};
+        use tauri::ipc::{CallbackFn, InvokeBody};
+        use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
+        use tauri::webview::InvokeRequest;
+
+        let reached: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record = reached.clone();
+        let app = mock_builder()
+            .invoke_handler(move |invoke| {
+                record
+                    .lock()
+                    .unwrap()
+                    .push(invoke.message.command().to_string());
+                invoke.resolver.resolve(());
+                true
+            })
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let other = tauri::WebviewWindowBuilder::new(&app, "other", Default::default())
+            .build()
+            .unwrap();
+        let console = main.url().unwrap();
+        let ask = |window: &tauri::WebviewWindow<MockRuntime>, cmd: &str, url: &tauri::Url| {
+            get_ipc_response(
+                window,
+                InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: url.clone(),
+                    body: InvokeBody::default(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+        };
+        let page: tauri::Url = "https://landau.ir/counter".parse().unwrap();
+        let commands = registered_commands();
+        assert!(commands.contains(&"printer_check") && commands.contains(&"jobs_clear"));
+        for cmd in &commands {
+            assert!(
+                ask(&main, cmd, &console).is_ok(),
+                "the console was refused {cmd}"
+            );
+            assert!(
+                ask(&other, cmd, &console).is_err(),
+                "another window reached {cmd}"
+            );
+            assert!(ask(&main, cmd, &page).is_err(), "a web page reached {cmd}");
+        }
+        assert_eq!(reached.lock().unwrap().len(), commands.len());
+    }
 }
 
 /// The console reaches the API at this address.
@@ -176,16 +254,19 @@ fn announce_updated_install(app: &AppHandle) {
 /// The tray's test page goes to every printer, so a shop with two can see which is which.
 fn print_test_page(state: Shared) {
     tauri::async_runtime::spawn(async move {
-        let printers = state
-            .settings
-            .read()
-            .expect("settings lock")
-            .printers
-            .clone();
+        let printers: Vec<_> = {
+            let settings = state.settings.read().expect("settings lock");
+            let global = settings.global_profile();
+            settings
+                .printers
+                .iter()
+                .map(|printer| (printer.clone(), printer.profile(global).test_page_options()))
+                .collect()
+        };
         if printers.is_empty() {
             tracing::warn!("test page asked for with no printer chosen");
         }
-        for printer in printers {
+        for (printer, options) in printers {
             match escpos::test_page(printer.target.width_dots) {
                 Ok(page) => {
                     let record = state
@@ -193,9 +274,10 @@ fn print_test_page(state: Shared) {
                         .submit_bitmap(
                             &printer.target,
                             page,
-                            Default::default(),
+                            options,
                             None,
                             crate::jobs::JobSource::Tray,
+                            None,
                         )
                         .await;
                     tracing::info!(printer = %printer.id, state = ?record.state, "test page");
@@ -215,6 +297,7 @@ pub fn run() {
             .unwrap_or_else(|| std::path::Path::new(".")),
     );
     let state = state::build(&settings_path);
+    let on_exit = state.clone();
     let started_hidden = std::env::args().any(|a| a == "--hidden");
 
     // Before anything takes the single-instance name: a newer downloaded copy replaces the
@@ -246,6 +329,12 @@ pub fn run() {
             console::settings::console_reset,
             console::settings::api_restart,
             console::settings::app_info,
+            console::printers::printer_create,
+            console::printers::printer_update,
+            console::printers::printer_remove,
+            console::printers::printer_reinstate,
+            console::printers::printer_check,
+            console::jobs::jobs_clear,
             console::auth::auth_status,
             console::auth::auth_unlock,
             console::auth::auth_lock,
@@ -335,6 +424,12 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("the Thermal Printer app failed to start");
+        .build(tauri::generate_context!())
+        .expect("the Thermal Printer app failed to start")
+        .run(move |_app, event| {
+            // The console token lives as long as this launch.
+            if let tauri::RunEvent::Exit = event {
+                state::remove_console_token(&on_exit);
+            }
+        });
 }

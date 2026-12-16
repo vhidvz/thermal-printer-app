@@ -76,6 +76,17 @@ pub struct PrintRequest {
     pub job_id: Option<String>,
     /// The web origin the request came from, for the record.
     pub origin: Option<String>,
+    /// Why the width was lowered to the printer's, when it was ([`capped_width`]); recorded in place
+    /// of the mismatch warning.
+    pub width_note: Option<String>,
+}
+
+/// A submitted print: its record, and whether that record answers an earlier job with the same
+/// `job_id` instead of a new print.
+#[derive(Debug, Clone)]
+pub struct Submitted {
+    pub record: JobRecord,
+    pub replayed: bool,
 }
 
 /// What a job carries besides its pixels and print options.
@@ -84,6 +95,21 @@ struct JobMeta {
     source: JobSource,
     origin: Option<String>,
     width_warning: Option<String>,
+}
+
+/// The width to print at: a request may lower the printer's width but never raise it. A wider
+/// request is printed at the printer's width, scaled to fit, with a note that says so.
+pub fn capped_width(requested: Option<u32>, configured: u32) -> (u32, Option<String>) {
+    match requested {
+        Some(asked) if asked > configured => (
+            configured,
+            Some(format!(
+                "asked for {asked} dots; this printer prints {configured} — scaled to fit"
+            )),
+        ),
+        Some(asked) => (asked, None),
+        None => (configured, None),
+    }
 }
 
 /// A width mismatch worth telling the operator about: more than 10 % either way.
@@ -193,6 +219,11 @@ impl JobQueue {
         }
     }
 
+    /// Opens `target` as a print would, without printing: the connection check.
+    pub fn open(&self, target: &PrinterTarget) -> Result<Box<dyn Transport>, TransportError> {
+        (self.shared.opener)(target)
+    }
+
     /// The printer turns this queue holds, shared with the status reader.
     pub fn connections(&self) -> Arc<crate::connections::Connections> {
         self.connections.clone()
@@ -208,10 +239,13 @@ impl JobQueue {
         &self,
         target: &PrinterTarget,
         req: PrintRequest,
-    ) -> Result<JobRecord, RasterError> {
+    ) -> Result<Submitted, RasterError> {
         // Answer a repeat before waiting for a turn or spending the CPU on its image.
         if let Some(record) = self.shared.repeat_of(req.job_id.as_deref()) {
-            return Ok(record);
+            return Ok(Submitted {
+                record,
+                replayed: true,
+            });
         }
         let claim = Shared::claim(&self.shared, req.job_id.as_deref()).await;
         let turn = self.connections.turn(target).await;
@@ -222,8 +256,6 @@ impl JobQueue {
             .ok()
             .and_then(|reader| reader.into_dimensions().ok())
             .map(|(width, _)| width);
-        let width_warning =
-            source_width.and_then(|width| needs_width_warning(width, target.width_dots));
         let PrintRequest {
             png,
             mode,
@@ -231,12 +263,19 @@ impl JobQueue {
             options,
             job_id,
             origin,
+            width_note,
         } = req;
+        let width_warning = width_note.or_else(|| {
+            source_width.and_then(|width| needs_width_warning(width, target.width_dots))
+        });
         tokio::spawn(async move {
             let (_claim, _turn) = (claim, turn);
             // Checked again in turn: a twin submitted earlier has finished by now.
             if let Some(record) = shared.repeat_of(job_id.as_deref()) {
-                return Ok(record);
+                return Ok(Submitted {
+                    record,
+                    replayed: true,
+                });
             }
             let width = target.width_dots;
             let bitmap = tokio::task::spawn_blocking(move || {
@@ -244,7 +283,7 @@ impl JobQueue {
             })
             .await
             .map_err(|e| RasterError::Decode(format!("the image task stopped: {e}")))??;
-            Ok(shared
+            let record = shared
                 .print(
                     &target,
                     bitmap,
@@ -256,13 +295,18 @@ impl JobQueue {
                         width_warning,
                     },
                 )
-                .await)
+                .await;
+            Ok(Submitted {
+                record,
+                replayed: false,
+            })
         })
         .await
         .map_err(|e| RasterError::Decode(format!("the print task stopped: {e}")))?
     }
 
     /// Prints an already-rasterised bitmap (the test page) on `target`, in turn, as [`Self::submit`].
+    /// `width_note` is recorded as the record's width warning ([`capped_width`]).
     pub async fn submit_bitmap(
         &self,
         target: &PrinterTarget,
@@ -270,6 +314,7 @@ impl JobQueue {
         options: PrintOptions,
         job_id: Option<String>,
         source: JobSource,
+        width_note: Option<String>,
     ) -> JobRecord {
         let claim = Shared::claim(&self.shared, job_id.as_deref()).await;
         let turn = self.connections.turn(target).await;
@@ -288,7 +333,7 @@ impl JobQueue {
                         job_id,
                         source,
                         origin: None,
-                        width_warning: None,
+                        width_warning: width_note,
                     },
                 )
                 .await
@@ -580,6 +625,7 @@ mod tests {
             options: PrintOptions::default(),
             job_id: job_id.map(str::to_string),
             origin: None,
+            width_note: None,
         }
     }
 
@@ -595,7 +641,7 @@ mod tests {
     async fn prints_and_records_a_spooled_job() {
         let fake = Arc::new(Fake::default());
         let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);
-        let record = q.submit(&target(), request(None)).await.unwrap();
+        let record = q.submit(&target(), request(None)).await.unwrap().record;
         assert_eq!(record.state, JobState::Spooled);
         assert_eq!((record.rows, record.printer.as_str()), (10, "XP-80C"));
         assert_eq!(fake.sends.lock().unwrap().len(), 1);
@@ -612,7 +658,7 @@ mod tests {
             q.submit(&t, request(Some("sale-7"))),
             q.submit(&t, request(Some("sale-7")))
         );
-        assert_eq!(a.unwrap().id, b.unwrap().id);
+        assert_eq!(a.unwrap().record.id, b.unwrap().record.id);
         assert_eq!(fake.sends.lock().unwrap().len(), 1);
     }
 
@@ -620,9 +666,17 @@ mod tests {
     async fn after_the_window_the_same_job_id_prints_again() {
         let fake = Arc::new(Fake::default());
         let q = queue(fake.clone(), Duration::from_millis(30));
-        let first = q.submit(&target(), request(Some("sale-7"))).await.unwrap();
+        let first = q
+            .submit(&target(), request(Some("sale-7")))
+            .await
+            .unwrap()
+            .record;
         tokio::time::sleep(Duration::from_millis(60)).await;
-        let second = q.submit(&target(), request(Some("sale-7"))).await.unwrap();
+        let second = q
+            .submit(&target(), request(Some("sale-7")))
+            .await
+            .unwrap()
+            .record;
         assert_ne!(first.id, second.id);
         assert_eq!(fake.sends.lock().unwrap().len(), 2);
     }
@@ -637,7 +691,7 @@ mod tests {
             let mut req = request(None);
             req.options.feed_lines = i;
             tasks.push(tokio::spawn(async move {
-                q.submit(&target(), req).await.unwrap()
+                q.submit(&target(), req).await.unwrap().record
             }));
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -687,7 +741,7 @@ mod tests {
             cancelled.is_err(),
             "the first request should have been cut off mid-print"
         );
-        let retry = q.submit(&t, request(Some("sale-1"))).await.unwrap();
+        let retry = q.submit(&t, request(Some("sale-1"))).await.unwrap().record;
         assert_eq!(
             fake.sends.lock().unwrap().len(),
             1,
@@ -749,7 +803,7 @@ mod tests {
             q.submit(&counter, request(Some("sale-2"))),
             q.submit(&kitchen, request(Some("sale-2")))
         );
-        assert_eq!(a.unwrap().id, b.unwrap().id);
+        assert_eq!(a.unwrap().record.id, b.unwrap().record.id);
         assert_eq!(
             fake.sends.lock().unwrap().len(),
             1,
@@ -789,9 +843,9 @@ mod tests {
         };
         let short = request(None);
         let (qa, qb) = (q.clone(), q.clone());
-        let a = tokio::spawn(async move { qa.submit(&target(), tall).await.unwrap() });
+        let a = tokio::spawn(async move { qa.submit(&target(), tall).await.unwrap().record });
         tokio::time::sleep(Duration::from_millis(2)).await;
-        let b = tokio::spawn(async move { qb.submit(&target(), short).await.unwrap() });
+        let b = tokio::spawn(async move { qb.submit(&target(), short).await.unwrap().record });
         let (a, b) = (a.await.unwrap(), b.await.unwrap());
         let sends = fake.sends.lock().unwrap();
         assert_eq!(
@@ -812,6 +866,7 @@ mod tests {
                 PrintOptions::default(),
                 None,
                 JobSource::Test,
+                None,
             )
             .await;
         }
@@ -828,7 +883,7 @@ mod tests {
             ..Fake::default()
         });
         let q = queue(fake, IDEMPOTENCY_WINDOW);
-        let record = q.submit(&target(), request(None)).await.unwrap();
+        let record = q.submit(&target(), request(None)).await.unwrap().record;
         assert_eq!(record.state, JobState::Failed);
         assert_eq!(record.error.as_deref(), Some("the printer is out of paper"));
         assert_eq!(q.recent(1)[0].id, record.id);
@@ -864,7 +919,7 @@ mod tests {
         let q = JobQueue::new(Arc::new(|_| {
             Err(TransportError::Failed("no such printer".into()))
         }));
-        let record = q.submit(&target(), request(None)).await.unwrap();
+        let record = q.submit(&target(), request(None)).await.unwrap().record;
         assert_eq!(
             (record.state, record.error.as_deref()),
             (JobState::Failed, Some("no such printer"))
@@ -905,7 +960,8 @@ mod tests {
         let record = reloaded
             .submit(&target(), request(Some("sale-11")))
             .await
-            .unwrap();
+            .unwrap()
+            .record;
         assert_eq!(record.job_id.as_deref(), Some("sale-11"));
         assert_eq!(
             fake.sends.lock().unwrap().len(),
@@ -949,6 +1005,72 @@ mod tests {
             .contains("interrupted"));
     }
 
+    #[test]
+    fn capped_width_lowers_but_never_raises() {
+        assert_eq!(
+            capped_width(Some(576), 384),
+            (
+                384,
+                Some("asked for 576 dots; this printer prints 384 — scaled to fit".to_string())
+            )
+        );
+        assert_eq!(capped_width(Some(384), 576), (384, None));
+        assert_eq!(capped_width(None, 576), (576, None));
+    }
+
+    #[tokio::test]
+    async fn a_capped_request_records_its_note_instead_of_the_mismatch_warning() {
+        let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
+        let note = "asked for 128 dots; this printer prints 64 — scaled to fit".to_string();
+        let wide = PrintRequest {
+            png: png(&RgbaImage::from_pixel(128, 10, Rgba([0, 0, 0, 255]))),
+            width_note: Some(note.clone()),
+            ..request(None)
+        };
+        let done = q.submit(&target(), wide).await.unwrap();
+        assert_eq!(done.record.width_warning, Some(note));
+    }
+
+    #[tokio::test]
+    async fn a_repeat_answers_replayed_from_the_first_check() {
+        let fake = Arc::new(Fake::default());
+        let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);
+        let first = q.submit(&target(), request(Some("sale-3"))).await.unwrap();
+        let again = q.submit(&target(), request(Some("sale-3"))).await.unwrap();
+        assert_eq!((first.replayed, again.replayed), (false, true));
+        assert_eq!(first.record, again.record);
+        assert_eq!(fake.sends.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_twin_waiting_for_its_turn_answers_replayed() {
+        // Both pass the first check while the first is still printing; the twin finds it in turn.
+        let fake = Arc::new(Fake::default());
+        let q = queue(fake.clone(), IDEMPOTENCY_WINDOW);
+        let t = target();
+        let (a, b) = tokio::join!(
+            q.submit(&t, request(Some("sale-4"))),
+            q.submit(&t, request(Some("sale-4")))
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!((a.replayed, b.replayed), (false, true));
+        assert_eq!(a.record.id, b.record.id);
+        assert_eq!(fake.sends.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_a_failure_is_not_replayed() {
+        let fake = Arc::new(Fake {
+            fail: Some("offline".into()),
+            ..Fake::default()
+        });
+        let q = queue(fake, IDEMPOTENCY_WINDOW);
+        let first = q.submit(&target(), request(Some("sale-5"))).await.unwrap();
+        let retry = q.submit(&target(), request(Some("sale-5"))).await.unwrap();
+        assert_eq!((first.replayed, retry.replayed), (false, false));
+        assert_ne!(first.record.id, retry.record.id);
+    }
+
     #[tokio::test]
     async fn a_width_mismatch_over_ten_percent_is_recorded() {
         let q = queue(Arc::new(Fake::default()), IDEMPOTENCY_WINDOW);
@@ -956,14 +1078,14 @@ mod tests {
             png: png(&RgbaImage::from_pixel(128, 10, Rgba([0, 0, 0, 255]))),
             ..request(None)
         };
-        let record = q.submit(&target(), wide).await.unwrap();
+        let record = q.submit(&target(), wide).await.unwrap().record;
         assert!(record.width_warning.is_some(), "{record:?}");
 
         let near = PrintRequest {
             png: png(&RgbaImage::from_pixel(60, 10, Rgba([0, 0, 0, 255]))),
             ..request(None)
         };
-        let record = q.submit(&target(), near).await.unwrap();
+        let record = q.submit(&target(), near).await.unwrap().record;
         assert_eq!(record.width_warning, None);
     }
 
@@ -974,7 +1096,7 @@ mod tests {
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, b"not a directory").unwrap();
         let q = queue_at(blocker.join("jobs.json"), Arc::new(Fake::default()));
-        let record = q.submit(&target(), request(None)).await.unwrap();
+        let record = q.submit(&target(), request(None)).await.unwrap().record;
         assert_eq!(record.state, JobState::Spooled);
     }
 
@@ -988,9 +1110,10 @@ mod tests {
                 PrintOptions::default(),
                 None,
                 JobSource::Test,
+                None,
             )
             .await;
-        let page = q.submit(&target(), request(None)).await.unwrap();
+        let page = q.submit(&target(), request(None)).await.unwrap().record;
         assert_eq!(test.source, JobSource::Test);
         assert_eq!(page.source, JobSource::Print);
     }
@@ -1030,7 +1153,7 @@ mod tests {
                 ..target()
             };
             tasks.push(tokio::spawn(async move {
-                q.submit(&printer, request(None)).await.unwrap()
+                q.submit(&printer, request(None)).await.unwrap().record
             }));
         }
         for task in tasks {

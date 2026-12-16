@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-16
+
+### Added
+
+- Each printer keeps its own print settings; a 1.0 file migrates with every printer on the shared ones it printed with. @vhidvz
+- Printers added through the new printer commands get an id from the label that later edits never change. @vhidvz
+- Going back to 1.0.3 and forward again loses no print settings: `printer-profiles.json` keeps each printer's. @vhidvz
+- A print answers `replayed: true` when its `job_id` repeats an earlier print, and `false` for a new one. @vhidvz
+
+### Changed
+
+- The test page, from the console or the tray, feeds and cuts as the printer is set up, not with the defaults. @vhidvz
+- A request wider than the printer prints scaled to the printer's width, with a warning, instead of overflowing. @vhidvz
+- Settings, diagnostics, clearing history and the check over HTTP need the token in `console.token`. @vhidvz
+- The app checks a connection and clears history through its own commands, granted to its window alone. @vhidvz
+- The API listens on 127.0.0.1:4381, a port no service registers; a saved 1.0 default of 14380 moves there. @vhidvz
+
+### Fixed
+
+- A console in a plain browser can clear the history: the API's CORS now allows DELETE. @vhidvz
+
 ## [1.0.3] - 2026-12-08
 
 ### Fixed
@@ -90,7 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several printers under names a page asks for, each with its own queue, so two print at once. @vhidvz
 - The console lists every printer with its own test buttons and sets the default. @vhidvz
 
-[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.3...HEAD
+[unreleased]: https://github.com/vhidvz/thermal-printer-app/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/vhidvz/thermal-printer-app/compare/v1.0.0...v1.0.1

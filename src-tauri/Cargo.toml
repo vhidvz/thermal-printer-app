@@ -1,6 +1,6 @@
 [package]
 name = "thermal-printer-app"
-version = "1.0.3"
+version = "1.1.0"
 description = "Thermal Printer — a desktop bridge that prints a web page's receipt image on a thermal printer over a local REST API"
 authors = ["Vahid V. <vhid.vz@gmail.com>"]
 edition = "2021"
@@ -55,6 +55,8 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+# The mock runtime, so a test can ask the compiled permissions which window may call which command.
+tauri = { version = "2", features = ["test"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 

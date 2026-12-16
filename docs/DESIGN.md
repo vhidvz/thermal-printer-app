@@ -161,7 +161,7 @@ README.
 │ API Docs ↗    │                                                          │
 │               │                                                          │
 │ ● API serving │                                                          │
-│ :14380        │                                                          │
+│ :4381         │                                                          │
 │ v1.0.0        │                                                          │
 │ [فارسی][EN]   │                                                          │
 └───────────────┴──────────────────────────────────────────────────────────┘
@@ -474,3 +474,171 @@ screens only with a stated reason — the six-screen structure is the contract.
     second receipt for a retried `job_id`.
 15. Backup never contains the password hash; reset defaults to keeping printers and origins, and
     never clears the password as a side effect.
+
+## 13. 1.1, phase 1: per-printer print settings, fixed ids, no loss on a downgrade
+
+1.1 makes the console a setup tool for the technician. Its first landing changes only the core, and
+the 1.0 console keeps working on it. This section records the decisions that stay true after the
+working design is gone.
+
+### 13.1 Print settings per printer (settings schema 2)
+
+- Each printer carries `print: { mode, threshold, cut, feed_lines }`. A print takes each value from
+  the request first, then from the printer, then from the global fields. The test page uses the
+  printer's `cut` and `feed_lines`, so the technician sees the cut they set.
+- **Migration 1 → 2** happens in memory when the file loads: every printer without `print` gets the
+  global values, so nothing prints differently. Nothing is written until the first save.
+- **`PUT /api/v1/settings` merges `print` by printer id.** A printer sent without `print` keeps its
+  stored settings, so a client that does not know the field cannot wipe them. A printer it adds
+  without `print` gets the shared values. No file this version writes holds a printer without
+  `print`, because that would look like a file an older version saved.
+- **Changing only the global fields still works the way it did in 1.0.** The 1.0 console sends each
+  printer back as it read it, plus the edited global fields. Every printer whose settings still equal
+  the old global values follows the change. A printer with settings of its own keeps them.
+- "Reset print settings" resets every printer's print settings as well as the global fields.
+- The test page uses each printer's `cut` and `feed_lines`. This applies both from the console and
+  from the tray.
+
+### 13.2 Printer ids never change
+
+- An id is derived once, when a printer is added through the printer commands: the Latin letters
+  and digits of the label, joined by `-`. A label with no Latin letter (Persian, or digits only) gets `printer-N`. A taken id gets `-2`,
+  `-3` and so on, always within 32 characters. Existing ids are never rewritten.
+- The console's printer commands (`printer_create`, `printer_update`, `printer_remove`,
+  `printer_reinstate`) are Tauri commands, and they are refused while the console is locked.
+  - A change carries no id; a body that names one is refused.
+  - Removing a printer returns what Undo needs: the printer, its position, and whether it was the
+    default.
+  - Undo puts the printer back under the same id, unless another printer took that id in the
+    meantime.
+- One gap stays open until the new console replaces the 1.0 screens: `PUT /api/v1/settings` and
+  `console_settings_put` still accept a changed id, because the 1.0 console edits ids there.
+- Labels are stored with the Persian forms of yeh and kaf (ی, ک).
+- The printer commands and the settings save go through one function. It takes the write lock, works
+  on a copy, validates and saves, and only then makes the copy current. On any error, nothing changes
+  in memory or on disk. Reset, restore, the password and the update check still write without
+  holding that lock (as in 1.0), so in rare cases a change made at the same moment can be lost.
+
+### 13.3 Going back to 1.0.3 loses nothing
+
+- **The global fields always hold the default printer's settings** (the first printer's when no
+  default is set). 1.0.3 knows only the global fields, so it prints that printer exactly as 1.1 did.
+- **`printer-profiles.json`** sits beside `settings.json`. It holds `{ written_by, global, profiles }`,
+  where each profile is `{ print, kind, name }`: a printer's settings and the connection they were
+  set for. It is written before the settings on every save, both atomically, and put back as it was
+  if the settings write then fails. 1.0.3 never reads or writes it.
+- **The first save keeps the file it replaces**, once: a 1.0 file as `settings.json.1.0.bak`, a 0.1
+  file as `settings.json.0.1.bak`. Neither copy is ever overwritten.
+- **Upgrading again.** A printer without `print` means an older version saved the file. This applies
+  to a version-2 file, and to a version-1 file that has a `printer-profiles.json` beside it.
+  - If the file's global values still equal the sidecar's, each such printer gets its settings back
+    from the sidecar (`restored`). That happens only for the printer they were set for: the same id
+    on the same connection, or the same connection under a new id (the 1.0.3 console can rename an
+    id). Two cases keep the shared values and are named in the notice: a printer whose id was reused
+    for another device (1.0.3 hands out the lowest free `printer-N`), and a printer the sidecar does
+    not know. An entry no printer took is copied to `printer-profiles.unmatched-<UTC stamp>.json`.
+  - If they differ, print settings were changed under 1.0.3, and that newer change stands. The
+    sidecar is copied to `printer-profiles.superseded-<UTC stamp>.json` (`superseded`).
+  - If the sidecar is missing, the printers keep the global values (`no_sidecar`). An unreadable
+    sidecar is copied to `printer-profiles.json.broken-<stamp>` and treated as missing.
+  - The version notice names the printers concerned and where any earlier settings are kept.
+- **No step deletes or overwrites a kept file.** A copy is made only if an identical one is not
+  already kept, and a name already in use is never reused.
+- **Gate:** `node scripts/downgrade-roundtrip.mjs --old <printd built from v1.0.3> --new <printd>`
+  runs four cases on a fresh folder:
+  - *restore*: 1.0.3 prints and saves, then 1.1 brings back each printer's settings.
+  - *supersede*: 1.0.3 changes the shared threshold, then 1.1 prints every printer with it and keeps
+    the earlier settings aside.
+  - *rename*: 1.0.3 renames an id, and the printer gets its settings back by its connection.
+  - *reuse*: 1.0.3 points an id at another device, which keeps the shared values while the earlier
+    settings are kept aside.
+  The gate exits 1 if `--old` writes per-printer settings.
+
+## 14. 1.1, phase 2: the Landau contract, and console access the core enforces
+
+The second landing is also core-only. Every route a web page uses keeps its 1.0.3 meaning; what
+changes is who may reach the console's own operations.
+
+### 14.1 What a print answers
+
+- **Width cap.** `width_dots` in a print or test-page request must still be 8–2048 (refused with
+  `BAD_REQUEST` otherwise, as in 1.0); within that, it can lower the printer's width, but never
+  raise it. A wider request prints at the printer's width, scaled to fit, and the record's
+  `width_warning` says `asked for 576 dots; this printer prints 384 — scaled to fit`. Before this, a
+  576-dot raster went to a 384- or 512-dot head, and what printed was undefined. A narrower request
+  behaves exactly as in 1.0.
+- **`replayed`.** The print answer is the job record plus `replayed`. It is `true` when a repeated
+  `job_id` is answered from the earlier print, whether that print had finished or was still printing,
+  and `false` for a new print or a retry after a failure. The stored record and `GET /api/v1/jobs`
+  are unchanged; the test page's answer is unchanged.
+- **The Landau contract is a test.** `landau_contract` sends Landau's exact calls and checks their
+  answers:
+  - health from `https://landau.ir`: `ready`, `default_printer` and `printer.width_dots`;
+  - a print with `image`, `width_dots`, `copies` and `job_id`, answering `at`, `printer` and
+    `replayed`;
+  - the same print again, answered from the first, with the same `at`;
+  - 576 dots sent to a 512-dot printer, scaled to fit;
+  - an origin not on the list, refused with `ORIGIN_NOT_ALLOWED`.
+
+  `scripts/smoke.mjs` makes the same calls against a running `printd`. A change that breaks Landau
+  fails the build.
+
+### 14.2 Console-only routes need the console token
+
+- An `Origin` header is something any local program can leave out or forge, so it is no longer the
+  only gate. Each launch generates a console token: 32 bytes from the operating system, as 64 hex
+  characters. It is held in memory and written to `console.token` beside `settings.json`, through a
+  temporary file renamed into place and owner-only (0600) on Unix.
+- The file is written only once the launch holds the API's port. A second launch on the same folder
+  cannot bind, so it never replaces the token the running one answers to. That covers the app
+  opened twice, which the single-instance plugin ends during start-up, and `printd` started beside
+  the app. When the app quits, it removes the file only if the file still holds its own token. A
+  file left by a crash holds a dead token, and the next launch that serves replaces it.
+- Settings, diagnostics, clearing the history and the connection check accept a request only if it
+  passes the 1.0 origin rule (the console's own origin, or none) **and** carries the token in
+  `x-console-token`, compared in constant time. A web page holding the token is still refused.
+- Printing, the test page, health and the printer list never ask for the token, so no website changes.
+- `printd` logs where the token file is, never the token. The smoke and simulate scripts read the
+  file, and so does the downgrade gate.
+- The console in a plain browser (development) takes the token from `?token=` and keeps it for the
+  tab. CORS now allows DELETE, so that console can clear the history; before, the browser's preflight
+  check stopped it.
+
+### 14.3 App commands are granted, not open
+
+- The build declares every command the app registers in its app manifest (`build.rs`). With a
+  manifest, Tauri refuses any command a window has not been granted.
+- `capabilities/default.json` grants every command to the `main` window only. No capability names a
+  remote URL or another window.
+- Two tests keep this true:
+  - `scripts/capabilities.spec.mjs` keeps the three command lists in step and checks the window and
+    frontend settings.
+  - `only_the_main_window_reaches_the_app_commands` builds the app on Tauri's mock runtime with the
+    real compiled permissions. Every command reaches the console window, and none reaches another
+    window or a web page's URL.
+- The connection check and clearing the history are commands in the app: `printer_check` and
+  `jobs_clear`.
+  - `printer_check` takes `{ printer }` or `{ target }`. A draft is checked exactly as given,
+    including a serial printer's speed and handshaking; the HTTP route still checks a draft at 9600
+    baud with XON/XOFF, as in 1.0.
+  - Both run through the queue's opener and take the printer's turn.
+  - `jobs_clear` needs the console unlocked. A check works while the console is locked.
+
+### 14.4 The API's default port is 4381
+
+- 1.0 listened on 14380 by default; 1.1 listens on 4381. IANA lists 4380-4388 as unassigned. Public
+  port lists name games on UDP 4380 (Steam among them) and nothing on 4381. The port is below the
+  temporary-port ranges of Linux (32768 and up) and Windows (49152 and up).
+- 1.0 (schema 1) and 0.1 wrote their default into every settings file, so 14380 in such a file is
+  read as that default and moves to 4381 when the file loads. Any other port stays. So does 14380 in
+  a file 1.1 wrote (schema 2): there it was set on purpose, for example for a page still on 1.0's
+  address.
+- Going back to 1.0.3 does not bring 14380 back. 1.1 saves soon after it starts: a successful update
+  check, about 10 s after the console opens, saves the settings. 1.0.3 then listens on 4381. Its
+  Settings can set 14380 again, or `settings.json.1.0.bak`, which the first save keeps, can be copied
+  back.
+- The port stays a setting, for a machine where another program holds 4381.
+- Landau's production chart leaves `printer.bridgeUrl` empty. Once it is set, it should be
+  `http://127.0.0.1:4381`. Landau's e2e suite 17 still assumes 14380; that is for Landau's own plan.
+- `a_saved_old_default_port_moves_to_the_new_one`, `a_port_14380_chosen_under_1_1_is_kept` and
+  `a_port_chosen_on_purpose_is_kept` pin the move. `scripts/default-port.spec.mjs` keeps the console's fallback addresses on the same port.

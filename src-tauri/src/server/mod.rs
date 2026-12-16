@@ -40,6 +40,11 @@ pub struct AppState {
     pub statuses: crate::status::StatusCache,
     pub started: std::time::Instant,
     pub version: &'static str,
+    /// This launch's console token, asked of every console-only route ([`from_console`]).
+    pub console_token: crate::console_token::ConsoleToken,
+    /// Where the token was written for local programs, once this launch held the port; removed
+    /// when the app quits ([`crate::state::remove_console_token`]).
+    pub console_token_file: Mutex<Option<std::path::PathBuf>>,
 }
 
 /// A bound API listener and the switch that stops it.
@@ -66,6 +71,7 @@ pub async fn start(state: &Shared) -> Result<Api, String> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| format!("the API could not listen on 127.0.0.1:{port}: {e}"))?;
+    crate::state::publish_console_token(state);
     let (shutdown, mut watch) = watch::channel(false);
     let router = router(state.clone());
     let handle = tokio::spawn(async move {
@@ -110,9 +116,20 @@ pub fn origin_allowed(origin: &str, settings: &Settings) -> bool {
 }
 
 /// Whether `origin` is the console's own. A request with no `Origin` at all comes from a local
-/// program, not a web page, and is treated as the console.
+/// program, not a web page; it passes this rule, and [`from_console`] then asks it for the token.
 pub fn console_origin(origin: Option<&str>) -> bool {
     origin.is_none_or(|o| CONSOLE_ORIGINS.contains(&o.trim_end_matches('/')))
+}
+
+/// Whether a request may use a console-only route: the console's own origin (or none, a local
+/// program) **and** this launch's console token. Either alone is refused — a missing Origin is
+/// something any local program can arrange, and a page that learned the token is still a page.
+pub fn from_console(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
+    let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
+    let token = headers
+        .get(crate::console_token::HEADER)
+        .and_then(|t| t.to_str().ok());
+    console_origin(origin) && token.is_some_and(|t| state.console_token.matches(t))
 }
 
 /// Whether `host` (the request's `Host` header) names this bridge: the loopback address or
@@ -163,7 +180,14 @@ fn cors(state: Shared) -> CorsLayer {
                 .to_str()
                 .is_ok_and(|o| origin_allowed(o, &state.settings.read().expect("settings lock")))
         }))
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
+        // DELETE is the history's console-only clear; the route itself asks for the console token.
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers(Any)
         // Chrome asks a public page's request to a loopback address to opt in to the private
         // network; the bridge exists for exactly that request.
@@ -186,6 +210,7 @@ pub fn router(state: Shared) -> Router {
 pub async fn serve(state: Shared) -> std::io::Result<()> {
     let port = state.settings.read().expect("settings lock").port;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    crate::state::publish_console_token(&state);
     tracing::info!("listening on http://127.0.0.1:{port}");
     axum::serve(listener, router(state)).await
 }

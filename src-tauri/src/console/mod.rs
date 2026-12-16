@@ -6,4 +6,6 @@
 pub mod auth;
 pub mod diagnostics;
 pub mod install;
+pub mod jobs;
+pub mod printers;
 pub mod settings;

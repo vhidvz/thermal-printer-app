@@ -46,23 +46,25 @@ Download the file for your system from the
 
 ## The API
 
-It listens on `http://127.0.0.1:14380` (127.0.0.1 only; the port is a setting). OpenAPI and a try-it
-page: `http://127.0.0.1:14380/api/docs`.
+It listens on `http://127.0.0.1:4381` (127.0.0.1 only; the port is a setting). 1.0 listened on 14380:
+an install updated from 1.0 moves to 4381 unless someone chose another port, and a page still on
+14380 needs its address changed, or the port set back to 14380 in Settings. OpenAPI and a try-it
+page: `http://127.0.0.1:4381/api/docs`.
 
 | Route | What it does |
 | --- | --- |
 | `GET /api/v1/health` | version, uptime, where a print would go, and the last known state per printer |
-| `POST /api/v1/print` | prints a PNG; answers the job record |
+| `POST /api/v1/print` | prints a PNG; answers the job record and `replayed` |
 | `POST /api/v1/test` | prints the drawn test page |
 | `GET /api/v1/printers` | the printers this machine offers |
 | `GET /api/v1/printers/status` | the configured printers' state |
 | `POST /api/v1/printers/test` | opens a printer without printing (console only) |
 | `GET /api/v1/jobs?limit=` | recent jobs, newest first; `DELETE` clears (console only) |
-| `GET`, `PUT /api/v1/settings` | settings; the console's own window only |
+| `GET`, `PUT /api/v1/settings` | settings (console only) |
 | `GET /api/v1/diagnostics` | the support bundle (console only) |
 
 ```js
-const res = await fetch('http://127.0.0.1:14380/api/v1/print', {
+const res = await fetch('http://127.0.0.1:4381/api/v1/print', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify({
@@ -86,11 +88,29 @@ const job = await res.json()
 
 `502` with `state: FAILED` and an `error` when the printer refused it. Nothing was attempted on `400`,
 `403`, `409`, `413` or `415`; every refusal is `{ code, error }`. A failed attempt may be retried with
-the same `job_id`; a successful one answers from the history for ten minutes, across restarts.
+the same `job_id`; a successful one answers from the history for ten minutes, across restarts, with
+`replayed: true` — the receipt was not printed again. A new print answers `replayed: false`.
+
+**Width.** `width_dots` must be 8–2048, as in 1.0. It may lower the printer's width for one job,
+never raise it: a wider request prints at the printer's width, scaled to fit, and the record's
+`width_warning` says so.
 
 **Who may print.** A web page may print only when its origin is on the list under **Allowed sites**
 (by default `https://landau.ir`, `https://www.landau.ir` and `http://localhost:3105`). The server
 checks the `Origin` itself, and accepts only JSON. A local program that sends no `Origin` may print.
+
+**Console only.** The routes marked *console only* answer `403 CONSOLE_ONLY` to a web page, and to a
+local program unless it sends the console token in an `x-console-token` header. Each start of the
+app (or `printd`) writes a new token to `console.token` beside `settings.json` (in
+`<config dir>/thermal-printer/`, below), readable by your user only, once it is serving on its port.
+A second start that finds the port taken leaves the file alone. The app removes the file when it
+quits, unless a later start has written its own. The app's own window does not use these routes. Printing, the test page, health and the
+printer list never need the token.
+
+```sh
+curl -H "x-console-token: $(cat ~/.config/thermal-printer/console.token)" \
+  http://127.0.0.1:4381/api/v1/diagnostics
+```
 
 ## Connections
 
@@ -140,7 +160,10 @@ printd --settings /path/to/settings.json
 ```
 
 The desktop app keeps its settings in `<config dir>/thermal-printer/settings.json`, its job history in
-`jobs.json` beside it, and a daily log in `logs/`.
+`jobs.json` beside it, and a daily log in `logs/`. Each printer's print settings are also written to
+`printer-profiles.json` beside the settings, so going back to an older version and forward again loses
+none of them. The file a newer version first replaces is kept once, as `settings.json.1.0.bak` (or
+`.0.1.bak`).
 
 ## Build from source
 
@@ -173,6 +196,10 @@ that `latest.json` carries all three platforms.
   `ORIGIN_NOT_ALLOWED`.
 - **Settings were corrupt** — a `settings.json.broken-<stamp>` copy is kept and defaults are used
   until you save.
+- **Went back to 1.0.3 and forward again** — each printer's print settings come back from
+  `printer-profiles.json`. If the shared print settings were changed under 1.0.3, every printer
+  prints with them. The earlier settings stay in `printer-profiles.superseded-<stamp>.json`, and the
+  notice says so.
 - **Password forgotten** — remove the `auth` block from `settings.json` and restart; the lock deters a
   passer-by, it is not encryption.
 - **No paper / cover open / offline** — the printer card shows the state when the printer answers.
