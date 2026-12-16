@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request wider than the printer prints scaled to the printer's width, with a warning, instead of overflowing. @vhidvz
 - Settings, diagnostics, clearing history and the check over HTTP need the token in `console.token`. @vhidvz
 - The app checks a connection and clears history through its own commands, granted to its window alone. @vhidvz
+- The API listens on 127.0.0.1:4381, a port no service registers; a saved 1.0 default of 14380 moves there. @vhidvz
 
 ### Fixed
 

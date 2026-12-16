@@ -46,8 +46,10 @@ Download the file for your system from the
 
 ## The API
 
-It listens on `http://127.0.0.1:14380` (127.0.0.1 only; the port is a setting). OpenAPI and a try-it
-page: `http://127.0.0.1:14380/api/docs`.
+It listens on `http://127.0.0.1:4381` (127.0.0.1 only; the port is a setting). 1.0 listened on 14380:
+an install updated from 1.0 moves to 4381 unless someone chose another port, and a page still on
+14380 needs its address changed, or the port set back to 14380 in Settings. OpenAPI and a try-it
+page: `http://127.0.0.1:4381/api/docs`.
 
 | Route | What it does |
 | --- | --- |
@@ -62,7 +64,7 @@ page: `http://127.0.0.1:14380/api/docs`.
 | `GET /api/v1/diagnostics` | the support bundle (console only) |
 
 ```js
-const res = await fetch('http://127.0.0.1:14380/api/v1/print', {
+const res = await fetch('http://127.0.0.1:4381/api/v1/print', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify({
@@ -107,7 +109,7 @@ printer list never need the token.
 
 ```sh
 curl -H "x-console-token: $(cat ~/.config/thermal-printer/console.token)" \
-  http://127.0.0.1:14380/api/v1/diagnostics
+  http://127.0.0.1:4381/api/v1/diagnostics
 ```
 
 ## Connections

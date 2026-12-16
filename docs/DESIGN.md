@@ -161,7 +161,7 @@ README.
 │ API Docs ↗    │                                                          │
 │               │                                                          │
 │ ● API serving │                                                          │
-│ :14380        │                                                          │
+│ :4381         │                                                          │
 │ v1.0.0        │                                                          │
 │ [فارسی][EN]   │                                                          │
 └───────────────┴──────────────────────────────────────────────────────────┘
@@ -623,3 +623,22 @@ changes is who may reach the console's own operations.
     baud with XON/XOFF, as in 1.0.
   - Both run through the queue's opener and take the printer's turn.
   - `jobs_clear` needs the console unlocked. A check works while the console is locked.
+
+### 14.4 The API's default port is 4381
+
+- 1.0 listened on 14380 by default; 1.1 listens on 4381. IANA lists 4380-4388 as unassigned. Public
+  port lists name games on UDP 4380 (Steam among them) and nothing on 4381. The port is below the
+  temporary-port ranges of Linux (32768 and up) and Windows (49152 and up).
+- 1.0 (schema 1) and 0.1 wrote their default into every settings file, so 14380 in such a file is
+  read as that default and moves to 4381 when the file loads. Any other port stays. So does 14380 in
+  a file 1.1 wrote (schema 2): there it was set on purpose, for example for a page still on 1.0's
+  address.
+- Going back to 1.0.3 does not bring 14380 back. 1.1 saves soon after it starts: a successful update
+  check, about 10 s after the console opens, saves the settings. 1.0.3 then listens on 4381. Its
+  Settings can set 14380 again, or `settings.json.1.0.bak`, which the first save keeps, can be copied
+  back.
+- The port stays a setting, for a machine where another program holds 4381.
+- Landau's production chart leaves `printer.bridgeUrl` empty. Once it is set, it should be
+  `http://127.0.0.1:4381`. Landau's e2e suite 17 still assumes 14380; that is for Landau's own plan.
+- `a_saved_old_default_port_moves_to_the_new_one`, `a_port_14380_chosen_under_1_1_is_kept` and
+  `a_port_chosen_on_purpose_is_kept` pin the move. `scripts/default-port.spec.mjs` keeps the console's fallback addresses on the same port.

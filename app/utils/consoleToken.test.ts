@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { consoleToken } from './consoleToken.ts'
 
 test('the token in the address wins', () => {
-  assert.equal(consoleToken('?api=http://127.0.0.1:14380&token=abc123', 'kept'), 'abc123')
+  assert.equal(consoleToken('?api=http://127.0.0.1:4381&token=abc123', 'kept'), 'abc123')
 })
 
 test('a page reached without it uses the one the tab kept', () => {
   assert.equal(consoleToken('', 'kept'), 'kept')
-  assert.equal(consoleToken('?api=http://127.0.0.1:14380', 'kept'), 'kept')
+  assert.equal(consoleToken('?api=http://127.0.0.1:4381', 'kept'), 'kept')
 })
 
 test('an empty or missing token is no token', () => {

@@ -155,7 +155,7 @@ const auth = useAuth()
 const install = useInstall()
 
 const form = ref<SettingsInput | null>(null)
-const port = ref(14380)
+const port = ref(4381)
 const idle = ref(15)
 const currentPassword = ref('')
 const newPassword = ref('')

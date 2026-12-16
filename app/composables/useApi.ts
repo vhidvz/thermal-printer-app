@@ -164,7 +164,7 @@ async function resolveBase(): Promise<string> {
   const fromQuery = new URLSearchParams(window.location.search).get('api')
   if (fromQuery) return fromQuery
   if (inTauri()) return invoke<string>('api_base')
-  return 'http://127.0.0.1:14380'
+  return 'http://127.0.0.1:4381'
 }
 
 const TOKEN_KEY = 'thermal-printer.console-token'

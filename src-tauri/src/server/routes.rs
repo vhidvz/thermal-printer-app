@@ -952,7 +952,7 @@ mod tests {
         );
         let (status, body, _) = call(&h, as_console(&h, req("tauri://localhost"))).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["port"], 14380);
+        assert_eq!(body["port"], crate::settings::DEFAULT_PORT);
     }
 
     #[tokio::test]
@@ -969,7 +969,10 @@ mod tests {
         next.port = 0;
         let (status, _, _) = call(&h, as_console(&h, put_settings(&next))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(h.state.settings.read().unwrap().port, 14380);
+        assert_eq!(
+            h.state.settings.read().unwrap().port,
+            crate::settings::DEFAULT_PORT
+        );
     }
 
     #[tokio::test]
@@ -1308,7 +1311,7 @@ mod tests {
         // DNS rebinding: evil.example now resolves to 127.0.0.1, and a same-origin GET carries no Origin.
         let h = harness(true);
         let req = Request::get("/api/v1/settings")
-            .header("host", "evil.example:14380")
+            .header("host", "evil.example:4381")
             .body(Body::empty())
             .unwrap();
         let (status, body, _) = call(&h, req).await;
@@ -1321,7 +1324,7 @@ mod tests {
     #[tokio::test]
     async fn the_loopback_host_at_the_configured_port_is_served() {
         let h = harness(true);
-        for host in ["127.0.0.1:14380", "localhost:14380"] {
+        for host in ["127.0.0.1:4381", "localhost:4381"] {
             let req = Request::get("/api/v1/settings")
                 .header("host", host)
                 .body(Body::empty())
@@ -1671,7 +1674,7 @@ mod tests {
         let (status, body, _) = call(&h, with_token(Request::get("/api/v1/settings"))).await;
         assert_eq!(
             (status, body["port"].as_u64()),
-            (StatusCode::OK, Some(14380))
+            (StatusCode::OK, Some(crate::settings::DEFAULT_PORT as u64))
         );
         let (status, _, _) = call(&h, with_token(Request::get("/api/v1/diagnostics"))).await;
         assert_eq!(status, StatusCode::OK);

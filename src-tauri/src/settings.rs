@@ -7,7 +7,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_PORT: u16 = 14380;
+/// Where the API listens unless a technician chose otherwise: unassigned in IANA's registry and below
+/// every operating system's range for temporary ports, so no other program expects it.
+pub const DEFAULT_PORT: u16 = 4381;
+/// 1.0's default, saved into every settings file it wrote; loading moves it to [`DEFAULT_PORT`].
+pub const OLD_DEFAULT_PORT: u16 = 14380;
 /// The settings format this build writes. A file without one is 0.1 (0); 1 is 1.0, whose printers
 /// all print with the global fields; 2 gives each printer its own print settings.
 pub const SCHEMA_VERSION: u32 = 2;
@@ -342,8 +346,8 @@ pub enum SettingsError {
 
 impl Settings {
     /// Version 0.1's single `printer` moved into `printers` as `default`, the schema raised, serial
-    /// printers given the speed/flow they were saved without, and every printer without print
-    /// settings given the global ones.
+    /// printers given the speed/flow they were saved without, every printer without print
+    /// settings given the global ones, and 1.0's default port moved to the new one.
     pub fn migrated(mut self) -> Self {
         if let Some(target) = self.printer.take() {
             if self.printers.is_empty() {
@@ -364,6 +368,14 @@ impl Settings {
             // Each printer starts from the values every printer printed with before, so nothing
             // prints differently after the update.
             printer.print.get_or_insert(global);
+        }
+        // 1.0 (schema 1) and 0.1 wrote their default port into every file, so 14380 in such a file is
+        // the old default, not a choice; any other port was chosen and stays. A file 1.1 wrote
+        // (schema 2) holds 14380 only if someone set it, so it stays too. Checked before the
+        // schema is raised below.
+        if self.port == OLD_DEFAULT_PORT && self.schema_version < SCHEMA_VERSION {
+            tracing::info!("the API moves from 1.0's port {OLD_DEFAULT_PORT} to {DEFAULT_PORT}");
+            self.port = DEFAULT_PORT;
         }
         if self.schema_version < SCHEMA_VERSION {
             self.schema_version = SCHEMA_VERSION;
@@ -966,13 +978,49 @@ mod tests {
     use crate::transport::{FlowControl, TransportKind};
 
     #[test]
+    fn a_saved_old_default_port_moves_to_the_new_one() {
+        // 1.0.x (schema 1) and 0.1 (no schema) saved their default, 14380, into every file.
+        for file in [
+            r#"{ "schema_version": 1, "port": 14380 }"#,
+            r#"{ "port": 14380 }"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            std::fs::write(&path, file).unwrap();
+            assert_eq!(
+                SettingsStore::new(path).load().settings.port,
+                4381,
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_port_14380_chosen_under_1_1_is_kept() {
+        // 1.1 writes schema 2, so 14380 there was set on purpose (say, for a page still on 1.0's
+        // address) and must survive the next start.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{ "schema_version": 2, "port": 14380 }"#).unwrap();
+        assert_eq!(SettingsStore::new(path).load().settings.port, 14380);
+    }
+
+    #[test]
+    fn a_port_chosen_on_purpose_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{ "schema_version": 2, "port": 15000 }"#).unwrap();
+        assert_eq!(SettingsStore::new(path).load().settings.port, 15000);
+    }
+
+    #[test]
     fn defaults_when_there_is_no_file() {
         let dir = tempfile::tempdir().unwrap();
         let loaded = SettingsStore::new(dir.path().join("none.json")).load();
         assert_eq!(loaded.settings, Settings::default());
         assert_eq!(loaded.problem, None);
         assert_eq!(loaded.migration, None);
-        assert_eq!(loaded.settings.port, 14380);
+        assert_eq!(loaded.settings.port, 4381);
         assert!(loaded
             .settings
             .allowed_origins

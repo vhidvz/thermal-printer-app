@@ -8,7 +8,7 @@ export interface AppInfo {
 
 /** The app's own facts, read in-process; the API's address comes from Rust too. */
 export function useShell() {
-  const apiBase = useState<string>('api-base', () => 'http://127.0.0.1:14380')
+  const apiBase = useState<string>('api-base', () => 'http://127.0.0.1:4381')
   const serverUp = useState<boolean>('server-up', () => false)
   const startupProblem = useState<string | null>('startup-problem', () => null)
   const version = useState<string>('shell-version', () => '')
